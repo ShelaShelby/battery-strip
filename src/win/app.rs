@@ -3,6 +3,7 @@
 
 use super::hid::WinBackend;
 use super::{data_dir, wide};
+use crate::alert::{self, Device, LowAlert};
 use crate::display;
 use crate::layout::{self, Rect};
 use crate::logfile;
@@ -57,6 +58,7 @@ const CMD_AUTOSTART: u32 = 12;
 const CMD_REFRESH: u32 = 13;
 const CMD_LOGDIR: u32 = 14;
 const CMD_PROBE: u32 = 15;
+const CMD_ALERTS: u32 = 16;
 const CMD_EXIT: u32 = 99;
 const CMD_MONITOR0: u32 = 100;
 
@@ -113,6 +115,7 @@ struct App {
     /// Watches Explorer for z-order changes (the taskbar coming to the front).
     reorder_hook: HWINEVENTHOOK,
     hooked_pid: u32,
+    alerts: LowAlert,
 }
 
 fn hook_is_null(h: HWINEVENTHOOK) -> bool {
@@ -452,6 +455,33 @@ impl App {
         }
     }
 
+    /// A Windows notification from the tray icon: title, one line, the
+    /// app's own battery icon (no warning sign).
+    fn notify(&self, title: &str, text: &str) {
+        let mut nid = self.tray_data();
+        nid.uFlags |= NIF_INFO;
+        set_wstr(&mut nid.szInfoTitle, title);
+        set_wstr(&mut nid.szInfo, text);
+        nid.dwInfoFlags = NIIF_USER;
+        nid.hBalloonIcon = self.icon;
+        unsafe { Shell_NotifyIconW(NIM_MODIFY, &nid) };
+    }
+
+    /// Low-battery notifications (only when turned on in the tray menu).
+    fn check_low(&mut self) {
+        if !self.settings.low_battery_alerts {
+            return;
+        }
+        for (device, b) in [(Device::Mouse, self.readings.mouse), (Device::Headset, self.readings.headset)] {
+            if self.alerts.check(device, b.as_ref()) {
+                if let Some(b) = b {
+                    let (title, text) = alert::message(device, &b);
+                    self.notify(&title, &text);
+                }
+            }
+        }
+    }
+
     fn update_tray(&self) {
         let nid = self.tray_data();
         unsafe {
@@ -689,6 +719,7 @@ impl App {
         };
         self.readings = r;
         self.update_tray();
+        self.check_low();
         self.refresh();
     }
 
@@ -712,6 +743,11 @@ impl App {
             format!("Show headset  (H {})", fmt_reading(self.readings.headset.as_ref())),
             self.settings.show_headset,
         ));
+        v.push((
+            CMD_ALERTS,
+            format!("Low battery notification (below {}%)", alert::LOW),
+            self.settings.low_battery_alerts,
+        ));
         v.push((0, String::new(), false));
         v.push((CMD_AUTOSTART, "Start with Windows".into(), autostart_enabled()));
         v.push((CMD_REFRESH, "Refresh now".into(), false));
@@ -731,6 +767,12 @@ impl App {
             }
             CMD_HEADSET => {
                 self.settings.show_headset = !self.settings.show_headset;
+                self.save_settings();
+            }
+            CMD_ALERTS => {
+                self.settings.low_battery_alerts = !self.settings.low_battery_alerts;
+                // Turned on while already low: notify at the next reading.
+                self.alerts = LowAlert::default();
                 self.save_settings();
             }
             CMD_AUTOSTART => {
@@ -1077,6 +1119,7 @@ pub fn run() -> i32 {
             icon: make_icon(),
             reorder_hook: std::mem::zeroed(),
             hooked_pid: 0,
+            alerts: LowAlert::default(),
         };
         app.add_tray();
         APP.with(|c| *c.borrow_mut() = Some(app));

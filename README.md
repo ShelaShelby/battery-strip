@@ -30,7 +30,9 @@ H 60%      <- headset (Logitech G522 LIGHTSPEED)
   in or out). Clicking the taskbar no longer hides the strip for a moment:
   it is put back above the taskbar as soon as Explorer brings the taskbar to
   the front. Tray icon menu: strip per monitor,
-  mouse / headset on/off, start with Windows, refresh, run probe, open log
+  mouse / headset on/off, low battery notification (off by default; a
+  Windows notification once when a battery drops below 20 %), start with
+  Windows, refresh, run probe, open log
   folder, exit. No admin rights needed.
 
 ## Download and run

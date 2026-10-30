@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.2
+- Low battery notification for the mouse and the headset: a Windows
+  notification ("Mouse battery low" / "15% left", with the app's battery
+  icon) when a battery drops below 20 % and is not charging. Once per drop:
+  it comes again only after the device was charged. Off by default; turn it
+  on or off with one click in the tray menu ("Low battery notification").
+  Uses the tray icon's own notification, no extra code or libraries.
+
 ## 0.3.1
 - Fix: clicking the taskbar made the strip vanish for up to 2 s and then
   pop back (flicker). Explorer brings the taskbar to the front on a click;

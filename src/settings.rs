@@ -10,6 +10,8 @@ pub struct Settings {
     /// right (or bottom) end of the taskbar, and upward shift.
     pub fallback_offset_x: i32,
     pub fallback_offset_y: i32,
+    /// Windows notification when the mouse or headset battery gets low. Off by default.
+    pub low_battery_alerts: bool,
 }
 
 impl Default for Settings {
@@ -20,6 +22,7 @@ impl Default for Settings {
             hidden_monitors: vec![],
             fallback_offset_x: 140,
             fallback_offset_y: 0,
+            low_battery_alerts: false,
         }
     }
 }
@@ -50,6 +53,7 @@ impl Settings {
                 "hidden_monitors" => s.hidden_monitors = v.split('|').map(|m| m.trim().to_string()).filter(|m| !m.is_empty()).collect(),
                 "fallback_offset_x" => s.fallback_offset_x = v.parse::<i32>().map(|x| x.clamp(0, 4000)).unwrap_or(s.fallback_offset_x),
                 "fallback_offset_y" => s.fallback_offset_y = v.parse::<i32>().map(|x| x.clamp(-500, 500)).unwrap_or(s.fallback_offset_y),
+                "low_battery_alerts" => s.low_battery_alerts = parse_bool(v).unwrap_or(s.low_battery_alerts),
                 _ => {}
             }
         }
@@ -58,12 +62,13 @@ impl Settings {
 
     pub fn serialize(&self) -> String {
         format!(
-            "# Battery Strip settings\nshow_mouse={}\nshow_headset={}\nhidden_monitors={}\n# fallback placement if the tray area cannot be read (logical px)\nfallback_offset_x={}\nfallback_offset_y={}\n",
+            "# Battery Strip settings\nshow_mouse={}\nshow_headset={}\nhidden_monitors={}\n# fallback placement if the tray area cannot be read (logical px)\nfallback_offset_x={}\nfallback_offset_y={}\nlow_battery_alerts={}\n",
             self.show_mouse as u8,
             self.show_headset as u8,
             self.hidden_monitors.join("|"),
             self.fallback_offset_x,
-            self.fallback_offset_y
+            self.fallback_offset_y,
+            self.low_battery_alerts as u8
         )
     }
 
@@ -95,6 +100,13 @@ mod tests {
         let t = s.serialize();
         assert_eq!(Settings::parse(&t), s);
         assert_eq!(Settings::parse(""), Settings::default());
+        assert!(!Settings::default().low_battery_alerts, "alerts are off until turned on");
+        let on = Settings {
+            low_battery_alerts: true,
+            ..Settings::default()
+        };
+        assert_eq!(Settings::parse(&on.serialize()), on);
+        assert!(Settings::parse("low_battery_alerts=1").low_battery_alerts);
         assert_eq!(
             Settings::parse("garbage\nshow_mouse=maybe\nfallback_offset_x=-5"),
             Settings {
