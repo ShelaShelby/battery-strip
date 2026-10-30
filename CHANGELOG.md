@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+- Fix: with the G522 present, every 60 s poll ran a full HID++ rescan of all
+  Logitech interfaces and device indices, because the (Centurion-read)
+  headset never fills the HID++ headset slot. Later polls now only re-read
+  the known mouse; the rescan runs only when the mouse is missing.
+
 ## 0.3.0
 - G522 headset battery now uses the real Logitech Centurion protocol
   (HeadsetControl 4.0.0): 64-byte frames with report ID 0x50 on the FFA0

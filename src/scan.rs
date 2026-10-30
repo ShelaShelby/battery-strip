@@ -557,7 +557,12 @@ impl Poller {
                 }
             }
         }
-        if r.mouse.is_none() || r.headset.is_none() {
+        // A G522 is read over Centurion (`poll_headset`), so an empty HID++
+        // headset slot is expected then and must not trigger a full rescan
+        // (pinging every interface/index) on every poll.
+        let centurion = infos.iter().any(headset::is_headset_iface);
+        let want_headset = r.headset.is_none() && !centurion;
+        if r.mouse.is_none() || want_headset {
             let mut scan_log = Vec::new();
             let res = scan(backend, infos, false, false, &mut scan_log);
             for ir in &res {
@@ -577,7 +582,7 @@ impl Poller {
                             r.mouse = Some(*b);
                             self.mouse = Some(f);
                         }
-                        Kind::Headset if r.headset.is_none() => {
+                        Kind::Headset if r.headset.is_none() && !centurion => {
                             log.push(format!("headset found: \"{}\" idx 0x{:02X} via 0x{:04X}", d.name, d.dev, id));
                             r.headset = Some(*b);
                             self.headset = Some(f);
@@ -729,6 +734,8 @@ pub mod tests {
         /// How the fake G522 behaves.
         raw_mode: crate::headset::tests::Mode,
         raw_sent: Rc<RefCell<Vec<Vec<u8>>>>,
+        /// HID++ interface opens (one per re-read, one per scanned interface).
+        opens: usize,
     }
 
     fn backend(infos: Vec<HidInfo>, devices: fn() -> Vec<FakeDevice>) -> FakeBackend {
@@ -737,6 +744,7 @@ pub mod tests {
             devices,
             raw_mode: crate::headset::tests::Mode::Silent,
             raw_sent: Rc::default(),
+            opens: 0,
         }
     }
 
@@ -746,6 +754,7 @@ pub mod tests {
             Ok(self.infos.clone())
         }
         fn open(&mut self, info: &HidInfo, _s: Option<&HidInfo>) -> Result<FakeLink, String> {
+            self.opens += 1;
             let devices = if info.usage == 2 { (self.devices)() } else { vec![] };
             Ok(FakeLink {
                 devices,
@@ -944,6 +953,37 @@ pub mod tests {
         assert_eq!(poller.mouse.as_ref().unwrap().dev, 1);
         let r2 = poller.poll(&mut be, &mut log);
         assert_eq!(r, r2);
+    }
+
+    #[test]
+    fn mouse_plus_g522_no_rescan_on_later_polls() {
+        use crate::headset::tests::Mode;
+        fn mouse_only() -> Vec<FakeDevice> {
+            vec![FakeDevice {
+                dev: 1,
+                features: vec![0x0001, 0x0005, 0x1004],
+                name: "PRO 2 LIGHTSPEED",
+                dev_type: 3,
+                battery: [85, 0x04, 0x00],
+            }]
+        }
+        let rx = r"\\?\hid#vid_046d&pid_c54d&mi_02&col02#x";
+        // A second vendor collection that is not HID++ (must not be pinged
+        // every minute once the mouse is known).
+        let mut other = info(r"\\?\hid#vid_046d&pid_0b18&mi_02#x", 1, 20);
+        other.pid = 0x0B18;
+        let mut be = backend(vec![info(rx, 2, 20), other, g522(0xFFA0, 64, 3)], mouse_only);
+        be.raw_mode = Mode::Online;
+        let mut poller = Poller::default();
+        let mut log = Vec::new();
+        let r = poller.poll(&mut be, &mut log);
+        assert_eq!(r.mouse.unwrap().percent, 85);
+        assert_eq!(r.headset.unwrap().percent, 85);
+        // Later poll: one open for the mouse re-read, no full scan.
+        be.opens = 0;
+        let r2 = poller.poll(&mut be, &mut log);
+        assert_eq!(r2, r);
+        assert_eq!(be.opens, 1, "later polls must only re-read the known mouse");
     }
 
     #[test]
