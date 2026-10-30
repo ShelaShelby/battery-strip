@@ -279,7 +279,9 @@ pub fn decode_unified(status: &[u8; PARAMS_LEN], caps: Option<&[u8; PARAMS_LEN]>
     let soc = status[0];
     let level = status[1];
     let charge = status[2];
-    let charging = matches!(charge, 1..=3);
+    // 1 charging, 2 slow charging; 3 = full (plugged in but not charging),
+    // 0 discharging, 4 error.
+    let charging = matches!(charge, 1 | 2);
     let soc_supported = match caps {
         Some(c) => c[1] & 0x02 != 0,
         None => soc > 0,
@@ -316,7 +318,8 @@ pub fn decode_unified(status: &[u8; PARAMS_LEN], caps: Option<&[u8; PARAMS_LEN]>
 pub fn decode_battery_status(p: &[u8; PARAMS_LEN]) -> Result<Battery, String> {
     let level = p[0];
     let status = p[2];
-    let charging = matches!(status, 1..=4);
+    // 1 recharging, 2 almost full, 4 slow recharge; 3 = fully charged.
+    let charging = matches!(status, 1 | 2 | 4);
     match status {
         5 => return Err("battery status: invalid battery".into()),
         6 => return Err("battery status: thermal error".into()),
@@ -357,9 +360,10 @@ pub fn decode_voltage(p: &[u8; PARAMS_LEN]) -> Result<Battery, String> {
     let mv = u16::from_be_bytes([p[0], p[1]]);
     plausible_mv(mv)?;
     let charging = p[2] & 0x80 != 0;
+    // Estimated from the cell voltage: shown as "~NN%".
     Ok(Battery {
         percent: voltage_to_percent(mv),
-        approx: false,
+        approx: true,
         charging,
     })
 }
@@ -373,9 +377,10 @@ pub fn decode_adc(p: &[u8; PARAMS_LEN]) -> Result<Battery, String> {
         return Err(format!("ADC measurement flagged invalid (flags 0x{:02X})", flags));
     }
     plausible_mv(mv)?;
+    // Estimated from the cell voltage: shown as "~NN%".
     Ok(Battery {
         percent: voltage_to_percent(mv),
-        approx: false,
+        approx: true,
         charging: flags & 0x02 != 0,
     })
 }
@@ -465,6 +470,11 @@ mod tests {
         );
         let b = decode_unified(&params(&[42, 0x04, 0x01, 0x01]), Some(&caps)).unwrap();
         assert!(b.charging && b.percent == 42);
+        assert!(decode_unified(&params(&[90, 0x08, 0x02, 0x00]), Some(&caps)).unwrap().charging);
+        // full (3) and error (4) are not "charging"
+        let full = decode_unified(&params(&[100, 0x08, 0x03, 0x00]), Some(&caps)).unwrap();
+        assert!(!full.charging && full.percent == 100);
+        assert!(!decode_unified(&params(&[50, 0x04, 0x04, 0x00]), Some(&caps)).unwrap().charging);
         // no SoC support -> level only (approximate)
         let caps = params(&[0x0F, 0x01]);
         let b = decode_unified(&params(&[0, 0x02, 0x00, 0x00]), Some(&caps)).unwrap();
@@ -494,7 +504,12 @@ mod tests {
             }
         );
         assert!(decode_battery_status(&params(&[90, 50, 1])).unwrap().charging);
-        assert_eq!(decode_battery_status(&params(&[0, 0, 3])).unwrap().percent, 100);
+        assert!(decode_battery_status(&params(&[95, 50, 2])).unwrap().charging);
+        assert!(decode_battery_status(&params(&[40, 20, 4])).unwrap().charging);
+        let full = decode_battery_status(&params(&[0, 0, 3])).unwrap();
+        assert_eq!(full.percent, 100);
+        assert!(!full.charging, "fully charged is not shown as charging");
+        assert!(!decode_battery_status(&params(&[100, 0, 3])).unwrap().charging);
         assert!(decode_battery_status(&params(&[0, 0, 0])).is_err());
         assert!(decode_battery_status(&params(&[50, 0, 6])).is_err());
         assert!(decode_battery_status(&params(&[101, 0, 0])).is_err());
@@ -506,6 +521,7 @@ mod tests {
         let b = decode_voltage(&params(&[0x0F, 0xA0, 0x00])).unwrap();
         assert_eq!(b.percent, 81);
         assert!(!b.charging);
+        assert!(b.approx, "voltage readings are estimates");
         let b = decode_voltage(&params(&[0x10, 0x5A, 0x80])).unwrap(); // 4186
         assert_eq!(b.percent, 100);
         assert!(b.charging);
@@ -530,7 +546,7 @@ mod tests {
             b,
             Battery {
                 percent: 50,
-                approx: false,
+                approx: true,
                 charging: false
             }
         );

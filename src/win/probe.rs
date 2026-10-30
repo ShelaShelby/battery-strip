@@ -85,7 +85,7 @@ pub fn run(dialog: bool) -> i32 {
                         (Ok(b), Some((id, idx))) => format!(
                             "{}%{}{} via {} (0x{:04X}) index 0x{:02X}",
                             b.percent,
-                            if b.approx { " (coarse)" } else { "" },
+                            if b.approx { " (approx.)" } else { "" },
                             if b.charging { " charging" } else { "" },
                             crate::hidpp::feature_name(id),
                             id,

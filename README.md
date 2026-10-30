@@ -10,8 +10,9 @@ H 60%      <- headset (Logitech G522 LIGHTSPEED)
 
 * Green above 50 %, yellow 20–50 %, red below 20 %, blue while charging,
   grey (`--`) when disconnected / asleep / unreadable. A number is only ever
-  shown when the device reported it. `~50%` means the device reported only a
-  coarse level.
+  shown when the device reported it. `~50%` means it is an estimate: the
+  device reported only a coarse level, or only its battery voltage. A full
+  battery that is still plugged in shows its normal colour, not blue.
 * Placed just left of the notification area (secondary taskbars: at a
   configurable offset from the right end), sized to the taskbar, per-monitor
   DPI aware, click-through, hidden while a fullscreen app is in front.
@@ -25,7 +26,10 @@ H 60%      <- headset (Logitech G522 LIGHTSPEED)
   reports, ID 0x50). Each poll opens it shared, looks up the bridge and the
   battery feature 0x0104 once (cached), reads the battery and closes it.
   Headset off: grey `H --`.
-* Polls every 60 s (and at start). Tray icon menu: strip per monitor,
+* Polls every 60 s (and at start, and right after a USB device is plugged
+  in or out). Clicking the taskbar no longer hides the strip for a moment:
+  it is put back above the taskbar as soon as Explorer brings the taskbar to
+  the front. Tray icon menu: strip per monitor,
   mouse / headset on/off, start with Windows, refresh, run probe, open log
   folder, exit. No admin rights needed.
 

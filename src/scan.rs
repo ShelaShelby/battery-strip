@@ -468,7 +468,7 @@ pub fn scan<B: Backend>(
                             id,
                             idx,
                             b.percent,
-                            if b.approx { " (coarse level)" } else { "" },
+                            if b.approx { " (approximate)" } else { "" },
                             if b.charging { ", charging" } else { "" }
                         )),
                         (Err(e), _) => s.note(format!("   battery: not readable: {}", e)),

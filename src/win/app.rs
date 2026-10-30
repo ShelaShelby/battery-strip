@@ -11,16 +11,16 @@ use crate::scan::{Poller, Readings};
 use crate::settings::Settings;
 use std::cell::RefCell;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Registry::*;
 use windows_sys::Win32::System::Threading::CreateMutexW;
-use windows_sys::Win32::UI::Accessibility::{SetWinEventHook, HWINEVENTHOOK};
+use windows_sys::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows_sys::Win32::UI::Shell::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
@@ -28,9 +28,28 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 const WM_APP_TRAY: u32 = WM_APP + 1;
 const WM_APP_BATTERY: u32 = WM_APP + 2;
 const WM_APP_RELAYOUT: u32 = WM_APP + 3;
+/// Put the strips back on top of the taskbar (z-order only, no re-render).
+const WM_APP_RAISE: u32 = WM_APP + 4;
 const TIMER_TICK: usize = 1;
 const TICK_MS: u32 = 2000;
+/// Short burst of re-raises after the active window changed: Explorer may
+/// bring the taskbar to the front a moment after the activation event.
+const TIMER_RAISE: usize = 2;
+const RAISE_MS: u32 = 120;
+const RAISE_TIMES: u32 = 4;
 const POLL: Duration = Duration::from_secs(60);
+/// The HID device list is read again when Windows reports a device change,
+/// when nothing was found, or at the latest after this long.
+const REENUMERATE: Duration = Duration::from_secs(600);
+
+// Plain values (same as the Windows headers), so no extra windows-sys features are needed.
+const WM_DEVICECHANGE_MSG: u32 = 0x0219;
+const DBT_DEVNODES_CHANGED_W: usize = 0x0007;
+const EVENT_OBJECT_REORDER_ID: u32 = 0x8004;
+
+static RAISE_PENDING: AtomicBool = AtomicBool::new(false);
+static RAISE_LEFT: AtomicU32 = AtomicU32::new(0);
+static DEVICES_CHANGED: AtomicBool = AtomicBool::new(false);
 
 const CMD_MOUSE: u32 = 10;
 const CMD_HEADSET: u32 = 11;
@@ -73,6 +92,9 @@ struct Strip {
     hwnd: HWND,
     shown: bool,
     key: String,
+    /// Last rendered picture and what it was rendered from (text, size,
+    /// outline): rendered again only when one of those changes.
+    canvas: Option<(String, Canvas)>,
 }
 
 struct App {
@@ -88,6 +110,24 @@ struct App {
     strips: Vec<Strip>,
     monitors: Vec<(String, bool)>,
     icon: HICON,
+    /// Watches Explorer for z-order changes (the taskbar coming to the front).
+    reorder_hook: HWINEVENTHOOK,
+    hooked_pid: u32,
+}
+
+fn hook_is_null(h: HWINEVENTHOOK) -> bool {
+    h == unsafe { std::mem::zeroed() }
+}
+
+/// Process id of Explorer (owner of the taskbar), 0 if there is no taskbar.
+fn explorer_pid() -> u32 {
+    let tb = unsafe { FindWindowW(wide("Shell_TrayWnd").as_ptr(), std::ptr::null()) };
+    if tb.is_null() {
+        return 0;
+    }
+    let mut pid = 0u32;
+    unsafe { GetWindowThreadProcessId(tb, &mut pid) };
+    pid
 }
 
 fn rect_of(r: &RECT) -> Rect {
@@ -453,6 +493,7 @@ impl App {
             hwnd: h,
             shown: false,
             key: String::new(),
+            canvas: None,
         });
         Some(self.strips.len() - 1)
     }
@@ -465,8 +506,59 @@ impl App {
         }
     }
 
-    /// Re-place / re-render every strip. Cheap enough to run every tick.
+    /// Put every visible strip back at the top of the topmost band (above
+    /// the taskbar). Z-order only: nothing is measured or drawn.
+    fn raise_strips(&self) {
+        for s in self.strips.iter().filter(|s| s.shown) {
+            unsafe {
+                SetWindowPos(
+                    s.hwnd,
+                    HWND_TOPMOST,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+                )
+            };
+        }
+    }
+
+    /// Clicking the taskbar makes Explorer bring it to the front, over the
+    /// strip. Watch Explorer's z-order changes so the strip is put back at
+    /// once instead of at the next 2 s tick (that gap was the flicker).
+    /// Re-hooked when Explorer restarts (new process id).
+    fn ensure_reorder_hook(&mut self) {
+        let pid = explorer_pid();
+        if pid == 0 || (pid == self.hooked_pid && !hook_is_null(self.reorder_hook)) {
+            return;
+        }
+        unsafe {
+            if !hook_is_null(self.reorder_hook) {
+                UnhookWinEvent(self.reorder_hook);
+            }
+            self.reorder_hook = SetWinEventHook(
+                EVENT_OBJECT_REORDER_ID,
+                EVENT_OBJECT_REORDER_ID,
+                std::ptr::null_mut(),
+                Some(on_reorder),
+                pid,
+                0,
+                WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+            );
+        }
+        if hook_is_null(self.reorder_hook) {
+            self.hooked_pid = 0;
+        } else {
+            self.hooked_pid = pid;
+            self.log(format!("watching taskbar z-order (Explorer pid {})", pid));
+        }
+    }
+
+    /// Re-place every strip; a strip is only re-rendered when its text,
+    /// size or outline changed. Cheap enough to run every tick.
     fn refresh(&mut self) {
+        self.ensure_reorder_hook();
         let mons = monitors();
         let tbs = taskbars();
         let own: Vec<HWND> = self.strips.iter().map(|s| s.hwnd).collect();
@@ -519,8 +611,18 @@ impl App {
             } else {
                 (px * 1.4 * lines.len() as f32).ceil() as u32 + 4
             };
-            let font = self.font.as_ref().unwrap();
-            let canvas = render::render_strip(font, &lines, px, box_h, layout::outline_px(m.dpi));
+            let outline = layout::outline_px(m.dpi);
+            let render_key = format!("{:?}|{}|{}|{}", lines, px.to_bits(), box_h, outline);
+            let canvas = match self.strips[i].canvas.take() {
+                Some((k, c)) if k == render_key => c,
+                _ => match self.font.as_ref() {
+                    Some(font) => render::render_strip(font, &lines, px, box_h, outline),
+                    None => {
+                        self.hide(i);
+                        continue;
+                    }
+                },
+            };
             let off = (
                 layout::scale(self.settings.fallback_offset_x, m.dpi),
                 layout::scale(self.settings.fallback_offset_y, m.dpi),
@@ -576,6 +678,7 @@ impl App {
                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
                 )
             };
+            s.canvas = Some((render_key, canvas));
         }
     }
 
@@ -728,6 +831,33 @@ unsafe extern "system" fn main_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
             }
             0
         }
+        WM_APP_RAISE => {
+            RAISE_PENDING.store(false, Ordering::SeqCst);
+            with_app(|a| a.raise_strips());
+            0
+        }
+        WM_TIMER if w == TIMER_RAISE => {
+            with_app(|a| a.raise_strips());
+            let left = RAISE_LEFT.load(Ordering::SeqCst);
+            if left <= 1 {
+                RAISE_LEFT.store(0, Ordering::SeqCst);
+                KillTimer(h, TIMER_RAISE);
+            } else {
+                RAISE_LEFT.store(left - 1, Ordering::SeqCst);
+            }
+            0
+        }
+        WM_DEVICECHANGE_MSG => {
+            // A device was plugged in or out: read the HID list again and
+            // poll now, so a newly connected receiver shows up at once.
+            if w == DBT_DEVNODES_CHANGED_W {
+                DEVICES_CHANGED.store(true, Ordering::SeqCst);
+                with_app(|a| {
+                    let _ = a.wake.send(());
+                });
+            }
+            DefWindowProcW(h, msg, w, l)
+        }
         WM_TIMER | WM_APP_RELAYOUT | WM_DISPLAYCHANGE | WM_SETTINGCHANGE | WM_DPICHANGED => {
             with_app(|a| a.refresh());
             if msg == WM_TIMER || msg == WM_APP_RELAYOUT {
@@ -774,7 +904,20 @@ unsafe extern "system" fn strip_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
 }
 
 unsafe extern "system" fn on_foreground(_h: HWINEVENTHOOK, _ev: u32, _w: HWND, _o: i32, _c: i32, _t: u32, _ms: u32) {
-    PostMessageW(main_hwnd(), WM_APP_RELAYOUT, 0, 0);
+    let main = main_hwnd();
+    PostMessageW(main, WM_APP_RELAYOUT, 0, 0);
+    // The taskbar can come to the front a moment after the activation
+    // event: re-raise a few times over the next ~0.5 s.
+    RAISE_LEFT.store(RAISE_TIMES, Ordering::SeqCst);
+    SetTimer(main, TIMER_RAISE, RAISE_MS, None);
+}
+
+/// Explorer changed the z-order (e.g. the taskbar was clicked and came to
+/// the front). Many events can arrive at once; only one raise is queued.
+unsafe extern "system" fn on_reorder(_h: HWINEVENTHOOK, _ev: u32, _w: HWND, _o: i32, _c: i32, _t: u32, _ms: u32) {
+    if !RAISE_PENDING.swap(true, Ordering::SeqCst) {
+        PostMessageW(main_hwnd(), WM_APP_RAISE, 0, 0);
+    }
 }
 
 fn spawn_poller(hwnd: HWND, shared: Arc<Mutex<Readings>>, log_path: PathBuf, rx: mpsc::Receiver<()>) {
@@ -782,6 +925,11 @@ fn spawn_poller(hwnd: HWND, shared: Arc<Mutex<Readings>>, log_path: PathBuf, rx:
     std::thread::spawn(move || {
         let mut poller = Poller::default();
         let mut last: Option<Readings> = None;
+        // The HID device list is kept between polls (reading it opens every
+        // HID device on the PC); see REENUMERATE for when it is read again.
+        let mut infos: Option<Vec<crate::scan::HidInfo>> = None;
+        let mut enumerated: Option<Instant> = None;
+        let mut found_nothing = true;
         loop {
             let mut log = Vec::new();
             let publish = |r: Readings| {
@@ -791,7 +939,15 @@ fn spawn_poller(hwnd: HWND, shared: Arc<Mutex<Readings>>, log_path: PathBuf, rx:
                 }
                 unsafe { PostMessageW(hwnd_val as HWND, WM_APP_BATTERY, 0, 0) };
             };
-            let infos = Poller::enumerate(&mut WinBackend, &mut log);
+            let changed = DEVICES_CHANGED.swap(false, Ordering::SeqCst);
+            let old = match enumerated {
+                Some(t) => t.elapsed() >= REENUMERATE,
+                None => true,
+            };
+            if changed || old || found_nothing || infos.is_none() {
+                infos = Poller::enumerate(&mut WinBackend, &mut log);
+                enumerated = Some(Instant::now());
+            }
             let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match &infos {
                 Some(i) => poller.poll_hidpp(&mut WinBackend, i, &mut log),
                 None => Readings::default(),
@@ -828,10 +984,14 @@ fn spawn_poller(hwnd: HWND, shared: Arc<Mutex<Readings>>, log_path: PathBuf, rx:
                 ));
                 last = Some(readings);
             }
+            found_nothing = readings.mouse.is_none() && readings.headset.is_none();
             logfile::append(&log_path, &log);
             publish(readings);
             match rx.recv_timeout(POLL) {
-                Ok(()) | Err(mpsc::RecvTimeoutError::Timeout) => {}
+                // Several wake-ups at once (e.g. a burst of device-change
+                // messages) make one poll, not one each.
+                Ok(()) => while rx.try_recv().is_ok() {},
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
             }
         }
@@ -915,6 +1075,8 @@ pub fn run() -> i32 {
             strips: Vec::new(),
             monitors: Vec::new(),
             icon: make_icon(),
+            reorder_hook: std::mem::zeroed(),
+            hooked_pid: 0,
         };
         app.add_tray();
         APP.with(|c| *c.borrow_mut() = Some(app));
@@ -941,6 +1103,9 @@ pub fn run() -> i32 {
             if let Ok(mut g) = c.try_borrow_mut() {
                 if let Some(a) = g.take() {
                     a.log("exit".into());
+                    if !hook_is_null(a.reorder_hook) {
+                        UnhookWinEvent(a.reorder_hook);
+                    }
                     for s in &a.strips {
                         DestroyWindow(s.hwnd);
                     }

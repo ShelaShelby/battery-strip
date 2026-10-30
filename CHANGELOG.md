@@ -1,6 +1,22 @@
 # Changelog
 
-## Unreleased
+## 0.3.1
+- Fix: clicking the taskbar made the strip vanish for up to 2 s and then
+  pop back (flicker). Explorer brings the taskbar to the front on a click;
+  the strip now watches Explorer's z-order changes and goes back on top at
+  once, plus a few quick re-raises right after the active window changes.
+- Lighter: the strip text is only rendered again when the text, size or
+  outline changed (before: every 2 s and on every window switch, on every
+  monitor).
+- Lighter: the HID device list (which opens every HID device on the PC) is
+  no longer read on every 60 s poll; only when Windows reports a device
+  change, when nothing was found, or every 10 minutes. Plugging a device in
+  or out now triggers a poll right away.
+- Accuracy: battery values estimated from the voltage (BATTERY_VOLTAGE,
+  ADC_MEASUREMENT) are shown as `~NN%`. A fully charged battery that is
+  still plugged in is no longer shown in blue as "charging".
+- Smaller exe: release build with LTO and stripped symbols.
+- The new event hook is released on exit.
 - Fix: with the G522 present, every 60 s poll ran a full HID++ rescan of all
   Logitech interfaces and device indices, because the (Centurion-read)
   headset never fills the HID++ headset slot. Later polls now only re-read
