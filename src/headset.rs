@@ -6,6 +6,9 @@
 //! 0x23, LEN, flags 0x00, then the payload. The battery lives on the headset
 //! behind the dongle and is reached through the dongle's bridge feature.
 //! Only read-only getters are ever sent.
+//!
+//! Other programs (G HUB) talk to the same dongle and every open handle sees
+//! their replies, so replies are matched on function and software ID too.
 
 use crate::hidpp::{hex, Battery, VID_LOGITECH};
 use crate::scan::HidInfo;
@@ -78,13 +81,27 @@ pub fn bridge_payload(bridge_index: u8, sub_feature_index: u8, function: u8, par
     v
 }
 
-/// Data of a direct reply to `feature_index`.
-pub fn direct_reply(payload: &[u8], feature_index: u8) -> Option<&[u8]> {
-    if payload.len() >= 2 && payload[0] == feature_index {
+/// True when a function/software-ID byte echoed in a reply can belong to our
+/// request: same function, and our software ID or none. Replies to other
+/// programs on the same dongle (G HUB uses software IDs 0xC/0xD) are skipped,
+/// otherwise their answers get mistaken for ours.
+pub fn ours(echo: u8, function: u8) -> bool {
+    echo >> 4 == function >> 4 && matches!(echo & 0x0F, 0 | SOFTWARE_ID)
+}
+
+/// Data of a direct reply to `feature_index`/`function`.
+pub fn direct_reply(payload: &[u8], feature_index: u8, function: u8) -> Option<&[u8]> {
+    if payload.len() >= 2 && payload[0] == feature_index && ours(payload[1], function) {
         Some(&payload[2..])
     } else {
         None
     }
+}
+
+/// Bridge status params (direct function 0 on the bridge): 03 e8 00 01 01 with
+/// the headset on, 03 e8 00 00 01 with it off (HeadsetControl captures).
+pub fn status_disconnected(params: &[u8]) -> bool {
+    params.len() >= 4 && params[2] == 0x00 && params[3] == 0x00
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -93,13 +110,18 @@ pub enum BridgeReply<'a> {
     Connected,
     Offline,
     Rejected,
+    /// The dongle refused our bridge send (FF <bridge> 11 ..), e.g. no headset.
+    SendRejected,
     /// Answer params (payload[7..]).
     Answer(&'a [u8]),
     Unrelated,
 }
 
-/// What a frame payload means for a bridge request to `sub_feature_index`.
-pub fn bridge_reply(p: &[u8], bridge_index: u8, sub_feature_index: u8) -> BridgeReply<'_> {
+/// What a frame payload means for a bridge request to `sub_feature_index`/`function`.
+pub fn bridge_reply(p: &[u8], bridge_index: u8, sub_feature_index: u8, function: u8) -> BridgeReply<'_> {
+    if p.len() >= 3 && p[0] == 0xFF && p[1] == bridge_index && p[2] == BRIDGE_SEND | SOFTWARE_ID {
+        return BridgeReply::SendRejected;
+    }
     if p.len() < 2 || p[0] != bridge_index {
         return BridgeReply::Unrelated;
     }
@@ -112,8 +134,11 @@ pub fn bridge_reply(p: &[u8], bridge_index: u8, sub_feature_index: u8) -> Bridge
         },
         0x10 if p.len() >= 6 && p[4] == 0x00 => {
             if p[5] == sub_feature_index {
-                BridgeReply::Answer(p.get(7..).unwrap_or(&[]))
-            } else if p[5] == 0xFF {
+                match p.get(6) {
+                    Some(&e) if ours(e, function) => BridgeReply::Answer(p.get(7..).unwrap_or(&[])),
+                    _ => BridgeReply::Unrelated,
+                }
+            } else if p[5] == 0xFF && p.get(6).is_none_or(|&x| x == sub_feature_index) {
                 BridgeReply::Rejected
             } else {
                 BridgeReply::Unrelated
@@ -149,6 +174,8 @@ pub enum Error {
     Offline,
     BridgeNotFound,
     BatteryNotSupported,
+    /// Two battery lookups gave different indices (another program's reply).
+    LookupMismatch(u8, u8),
     Invalid(String),
 }
 
@@ -164,6 +191,9 @@ impl fmt::Display for Error {
             Error::BridgeNotFound => write!(f, "bridge feature 0x{:04X} not found (index 0)", FEATURE_BRIDGE),
             Error::BatteryNotSupported => {
                 write!(f, "battery feature 0x{:04X} not supported (index 0)", FEATURE_BATTERY_SOC)
+            }
+            Error::LookupMismatch(a, b) => {
+                write!(f, "battery lookup gave index 0x{:02X} then 0x{:02X} (reply to another program?)", a, b)
             }
             Error::Invalid(e) => write!(f, "invalid reply: {}", e),
         }
@@ -222,7 +252,7 @@ impl<'a, L: RawLink> Session<'a, L> {
         self.send(&direct_payload(feature_index, function, params))?;
         for _ in 0..MAX_FRAMES {
             let rep = self.next_frame()?;
-            let data = parse_frame(&rep).and_then(|p| direct_reply(p, feature_index));
+            let data = parse_frame(&rep).and_then(|p| direct_reply(p, feature_index, function));
             self.trace(format!(
                 "      RX {}  [{}]",
                 hex_trim(&rep),
@@ -238,26 +268,48 @@ impl<'a, L: RawLink> Session<'a, L> {
     /// Bridge request to the headset; returns the answer params.
     pub fn bridge(&mut self, bridge_index: u8, sub_feature_index: u8, function: u8, params: &[u8]) -> Result<Vec<u8>, Error> {
         self.send(&bridge_payload(bridge_index, sub_feature_index, function, params))?;
+        let mut acked = false;
         for _ in 0..MAX_FRAMES {
-            let rep = self.next_frame()?;
-            let r = parse_frame(&rep).map(|p| bridge_reply(p, bridge_index, sub_feature_index));
+            let rep = match self.next_frame() {
+                Ok(r) => r,
+                // ACK then silence: usually the headset is off. Ask the dongle.
+                Err(Error::Timeout) if acked => return Err(self.probe_offline(bridge_index, Error::Timeout)),
+                Err(e) => return Err(e),
+            };
+            let r = parse_frame(&rep).map(|p| bridge_reply(p, bridge_index, sub_feature_index, function));
             let tag = match r {
                 Some(BridgeReply::Ack) => "ACK",
                 Some(BridgeReply::Connected) => "connected event, skipped",
                 Some(BridgeReply::Offline) => "disconnect event",
                 Some(BridgeReply::Rejected) => "rejected",
+                Some(BridgeReply::SendRejected) => "bridge send rejected",
                 Some(BridgeReply::Answer(_)) => "answer",
                 Some(BridgeReply::Unrelated) | None => "unrelated, skipped",
             };
             self.trace(format!("      RX {}  [{}]", hex_trim(&rep), tag));
             match r {
+                Some(BridgeReply::Ack) => acked = true,
                 Some(BridgeReply::Answer(a)) => return Ok(a.to_vec()),
                 Some(BridgeReply::Offline) => return Err(Error::Offline),
                 Some(BridgeReply::Rejected) => return Err(Error::Rejected),
+                Some(BridgeReply::SendRejected) => return Err(self.probe_offline(bridge_index, Error::Rejected)),
                 _ => {}
             }
         }
+        if acked {
+            return Err(self.probe_offline(bridge_index, Error::TooManyFrames));
+        }
         Err(Error::TooManyFrames)
+    }
+
+    /// Bridge status (dongle function 0): Offline if it reports no headset
+    /// connected, otherwise the original error.
+    fn probe_offline(&mut self, bridge_index: u8, failure: Error) -> Error {
+        self.trace("      probing bridge status".into());
+        match self.direct(bridge_index, 0x00, &[]) {
+            Ok(st) if status_disconnected(&st) => Error::Offline,
+            _ => failure,
+        }
     }
 
     /// Step 1: Root lookup of the bridge feature on the dongle.
@@ -295,6 +347,12 @@ impl<'a, L: RawLink> Session<'a, L> {
                 self.trace("   2) battery lookup (bridge Root, feature 0x0104)".into());
                 let battery = self.lookup_battery(bridge)?;
                 self.trace(format!("      battery_index 0x{:02X}", battery));
+                // A wrong index sticks until the next error (e.g. the auto-sleep
+                // feature, which reads as "30%"), so confirm it once.
+                let again = self.lookup_battery(bridge)?;
+                if again != battery {
+                    return Err(Error::LookupMismatch(battery, again));
+                }
                 Indices { bridge, battery }
             }
         };
@@ -348,6 +406,9 @@ pub mod tests {
         Offline,
         Rejected,
         Silent,
+        /// Headset off: the dongle ACKs bridge sends, then nothing; its
+        /// status says no headset connected.
+        AckOnly,
     }
 
     /// Fake G522 dongle + headset answering the three Centurion requests.
@@ -359,6 +420,13 @@ pub mod tests {
         pub mode: Mode,
         /// Unrelated frame queued before every reply.
         pub noise: bool,
+        /// Before every bridge answer, G HUB's answer to its own request
+        /// (software ID 0xD): a Root lookup giving `ghub_index` (e.g. the
+        /// auto-sleep feature) and its read giving 30.
+        pub ghub: bool,
+        pub ghub_index: u8,
+        /// Headset connected according to the bridge status.
+        pub connected: bool,
         pub write_fails: bool,
         pub queue: VecDeque<Vec<u8>>,
         pub sent: Vec<Vec<u8>>,
@@ -374,6 +442,9 @@ pub mod tests {
                 state: 1,
                 mode,
                 noise: false,
+                ghub: false,
+                ghub_index: 0x09,
+                connected: true,
                 write_fails: false,
                 queue: VecDeque::new(),
                 sent: vec![],
@@ -400,14 +471,27 @@ pub mod tests {
                 }
                 return;
             }
-            if p[0] != self.bridge || p[1] != 0x11 {
+            let b = self.bridge;
+            if p[0] == b && p[1] == 0x01 {
+                // Bridge status.
+                let c = (self.connected && self.mode != Mode::AckOnly) as u8;
+                self.push(&[b, 0x01, 0x03, 0xE8, 0x00, c, 0x01]);
                 return;
             }
-            let b = self.bridge;
+            if p[0] != b || p[1] != 0x11 {
+                return;
+            }
             self.push(&[b, 0x11, 0x00, 0x00]);
-            let sub = &p[4..];
+            let sub = p[4..].to_vec();
+            if self.ghub {
+                // G HUB's own answers, same sub feature index as ours.
+                let g = self.ghub_index;
+                let v = if sub[1] == 0x00 { g } else { 30 };
+                self.push(&[b, 0x10, 0x00, 0x06, 0x00, sub[1], 0x0D, v, 0x00, 0x00]);
+            }
             match self.mode {
                 Mode::Offline => self.push(&[b, 0x00, 0x00, 0x00]),
+                Mode::AckOnly => {}
                 Mode::Rejected => self.push(&[b, 0x10, 0x00, 0x04, 0x00, 0xFF, sub[1], 0x05]),
                 _ => {
                     let params: Vec<u8> = match (sub[1], &sub[3..]) {
@@ -470,7 +554,7 @@ pub mod tests {
     #[test]
     fn vector_d_answer() {
         let p = bytes("05 10 00 06 00 07 00 55 00 01");
-        let BridgeReply::Answer(params) = bridge_reply(&p, 0x05, 0x07) else {
+        let BridgeReply::Answer(params) = bridge_reply(&p, 0x05, 0x07, 0x00) else {
             panic!("not an answer");
         };
         assert_eq!(params, &[0x55, 0x00, 0x01]);
@@ -483,16 +567,23 @@ pub mod tests {
 
     #[test]
     fn vector_e_ack_disconnect_rejected() {
-        assert_eq!(bridge_reply(&bytes("05 11 00 00"), 5, 7), BridgeReply::Ack);
-        assert_eq!(bridge_reply(&bytes("05 00 00 00"), 5, 7), BridgeReply::Offline);
-        assert_eq!(bridge_reply(&bytes("05 00 00 01"), 5, 7), BridgeReply::Connected);
-        assert_eq!(bridge_reply(&bytes("05 10 00 04 00 FF 07 05"), 5, 7), BridgeReply::Rejected);
+        assert_eq!(bridge_reply(&bytes("05 11 00 00"), 5, 7, 0), BridgeReply::Ack);
+        assert_eq!(bridge_reply(&bytes("05 00 00 00"), 5, 7, 0), BridgeReply::Offline);
+        assert_eq!(bridge_reply(&bytes("05 00 00 01"), 5, 7, 0), BridgeReply::Connected);
+        assert_eq!(bridge_reply(&bytes("05 10 00 04 00 FF 07 05"), 5, 7, 0), BridgeReply::Rejected);
+        assert_eq!(bridge_reply(&bytes("FF 05 11 0B"), 5, 7, 0), BridgeReply::SendRejected);
         // Other bridge, other sub feature, short connection event.
-        assert_eq!(bridge_reply(&bytes("06 10 00 06 00 07 00 55 00 01"), 5, 7), BridgeReply::Unrelated);
-        assert_eq!(bridge_reply(&bytes("05 10 00 06 00 08 00 55 00 01"), 5, 7), BridgeReply::Unrelated);
-        assert_eq!(bridge_reply(&bytes("05 10 00 06 01 07 00 55 00 01"), 5, 7), BridgeReply::Unrelated);
-        assert_eq!(bridge_reply(&bytes("05 00 00"), 5, 7), BridgeReply::Unrelated);
-        assert_eq!(bridge_reply(&bytes("05"), 5, 7), BridgeReply::Unrelated);
+        assert_eq!(bridge_reply(&bytes("06 10 00 06 00 07 00 55 00 01"), 5, 7, 0), BridgeReply::Unrelated);
+        assert_eq!(bridge_reply(&bytes("05 10 00 06 00 08 00 55 00 01"), 5, 7, 0), BridgeReply::Unrelated);
+        assert_eq!(bridge_reply(&bytes("05 10 00 06 01 07 00 55 00 01"), 5, 7, 0), BridgeReply::Unrelated);
+        assert_eq!(bridge_reply(&bytes("05 00 00"), 5, 7, 0), BridgeReply::Unrelated);
+        assert_eq!(bridge_reply(&bytes("05"), 5, 7, 0), BridgeReply::Unrelated);
+        // Another program's answer (G HUB, software ID 0xD) or another function.
+        assert_eq!(bridge_reply(&bytes("05 10 00 06 00 07 0D 1E 01 10"), 5, 7, 0), BridgeReply::Unrelated);
+        assert_eq!(bridge_reply(&bytes("05 10 00 06 00 07 11 55 00 01"), 5, 7, 0), BridgeReply::Unrelated);
+        assert_eq!(bridge_reply(&bytes("05 10 00 06 00 07 01 55 00 01"), 5, 7, 0), BridgeReply::Answer(&[0x55, 0, 1]));
+        // Another program's rejection of a different sub feature.
+        assert_eq!(bridge_reply(&bytes("05 10 00 04 00 FF 09 05"), 5, 7, 0), BridgeReply::Unrelated);
     }
 
     #[test]
@@ -564,10 +655,12 @@ pub mod tests {
         let b = Session::new(&mut d, &mut log, true).query(&mut cache).unwrap();
         assert_eq!((b.percent, b.charging), (85, true));
         assert_eq!(cache, Some(Indices { bridge: 5, battery: 7 }));
-        assert_eq!(d.sent.len(), 3);
+        // Bridge lookup, battery lookup twice (confirmation), battery read.
+        assert_eq!(d.sent.len(), 4);
         assert_frame(&d.sent[0].clone().try_into().unwrap(), "50 23 05 00 00 01 00 03");
         assert_frame(&d.sent[1].clone().try_into().unwrap(), "50 23 0A 00 05 11 00 05 00 00 01 01 04");
-        assert_frame(&d.sent[2].clone().try_into().unwrap(), "50 23 08 00 05 11 00 03 00 07 01");
+        assert_eq!(d.sent[2], d.sent[1]);
+        assert_frame(&d.sent[3].clone().try_into().unwrap(), "50 23 08 00 05 11 00 03 00 07 01");
         let t = log.join("\n");
         assert!(t.contains("TX 50 23 05 00 00 01 00 03 + 56 zero bytes (64 total)"), "{}", t);
         assert!(t.contains("bridge_index 0x05") && t.contains("battery_index 0x07"), "{}", t);
@@ -640,5 +733,83 @@ pub mod tests {
             Session::new(&mut d, &mut log, false).lookup_battery(5),
             Err(Error::BatteryNotSupported)
         );
+    }
+
+    #[test]
+    fn direct_reply_checks_function_and_software_id() {
+        assert_eq!(direct_reply(&bytes("00 01 05 00 00"), 0, 0), Some(&[5, 0, 0][..]));
+        assert_eq!(direct_reply(&bytes("00 00 05 00 00"), 0, 0), Some(&[5, 0, 0][..]));
+        // G HUB's Root lookup (software ID 0xC) and another function.
+        assert_eq!(direct_reply(&bytes("00 0C 09 00 00"), 0, 0), None);
+        assert_eq!(direct_reply(&bytes("00 11 05 00 00"), 0, 0), None);
+        assert!(ours(0x01, 0x00) && ours(0x00, 0x00) && ours(0x11, 0x10));
+        assert!(!ours(0x0D, 0x00) && !ours(0x02, 0x00) && !ours(0x01, 0x10));
+    }
+
+    /// The bug behind "H 30%": G HUB's answers on the same dongle were taken
+    /// as ours, so the auto-sleep feature (30 minutes) was read as the battery.
+    #[test]
+    fn ghub_traffic_is_ignored() {
+        let mut d = FakeHeadset::new(Mode::Online);
+        d.ghub = true;
+        d.noise = true;
+        let mut log = Vec::new();
+        let mut cache = None;
+        let b = Session::new(&mut d, &mut log, true).query(&mut cache).unwrap();
+        assert_eq!(b.percent, 85, "{}", log.join("\n"));
+        assert_eq!(cache, Some(Indices { bridge: 5, battery: 7 }));
+        for _ in 0..3 {
+            let b = Session::new(&mut d, &mut log, false).query(&mut cache).unwrap();
+            assert_eq!(b.percent, 85);
+        }
+    }
+
+    #[test]
+    fn mismatched_lookups_are_not_cached() {
+        // A device that answers the battery lookup with a different index each time.
+        struct Flaky(FakeHeadset, u8);
+        impl RawLink for Flaky {
+            fn write(&mut self, buf: &[u8]) -> Result<(), String> {
+                if parse_frame(buf).is_some_and(|p| p.len() > 5 && p[5] == 0x00 && p[0] == self.0.bridge) {
+                    self.1 += 1;
+                    self.0.battery = 6 + self.1;
+                }
+                self.0.write(buf)
+            }
+            fn read(&mut self, t: Duration) -> Result<Option<Vec<u8>>, String> {
+                self.0.read(t)
+            }
+        }
+        let mut d = Flaky(FakeHeadset::new(Mode::Online), 0);
+        let mut log = Vec::new();
+        let mut cache = None;
+        assert_eq!(Session::new(&mut d, &mut log, false).query(&mut cache), Err(Error::LookupMismatch(7, 8)));
+        assert_eq!(cache, None);
+    }
+
+    #[test]
+    fn headset_off_ack_then_silence_is_offline() {
+        let ix = Some(Indices { bridge: 5, battery: 7 });
+        let mut d = FakeHeadset::new(Mode::AckOnly);
+        let mut log = Vec::new();
+        let mut cache = ix;
+        assert_eq!(Session::new(&mut d, &mut log, true).query(&mut cache), Err(Error::Offline));
+        // Cache kept, so turning the headset on needs no new lookups.
+        assert_eq!(cache, ix);
+        assert_frame(&d.sent[1].clone().try_into().unwrap(), "50 23 03 00 05 01");
+        // Silence with the headset connected stays a timeout and clears the cache.
+        let mut d = FakeHeadset::new(Mode::AckOnly);
+        d.mode = Mode::Online;
+        d.battery = 9; // the read goes to an index nobody answers
+        let mut cache = ix;
+        assert_eq!(Session::new(&mut d, &mut log, false).query(&mut cache), Err(Error::Timeout));
+        assert_eq!(cache, None);
+    }
+
+    #[test]
+    fn bridge_status_parse() {
+        assert!(status_disconnected(&[0x03, 0xE8, 0x00, 0x00, 0x01]));
+        assert!(!status_disconnected(&[0x03, 0xE8, 0x00, 0x01, 0x01]));
+        assert!(!status_disconnected(&[0x03, 0xE8, 0x00]));
     }
 }

@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.3.3
+- Fix: the headset sometimes showed a wrong, stuck value (always "H 30%")
+  until the next error. G HUB talks to the same dongle and every open
+  handle sees its replies; after a timeout the app redid its feature
+  lookups and could take G HUB's answer as its own, so it read the
+  headset's auto-sleep setting (30 minutes) as the battery. Replies are now
+  matched on function and software ID too (G HUB uses 0xC/0xD, this app
+  0x1), and a new battery feature lookup is only used when two lookups
+  agree.
+- Headset off is now recognised properly: after the dongle acknowledges a
+  request and then goes silent, the app asks the dongle whether a headset
+  is connected (as HeadsetControl does). Off shows grey "H --", keeps the
+  cached indices and is not logged. Before, every 60 s poll logged a
+  timeout and redid the lookups, which is what kept exposing the bug above.
+- A repeating headset error is logged once instead of every minute.
+
 ## 0.3.2
 - Low battery notification for the mouse and the headset: a Windows
   notification ("Mouse battery low" / "15% left", with the app's battery

@@ -514,6 +514,8 @@ pub struct Poller {
     pub headset: Option<Found>,
     /// Centurion bridge/battery indices (in memory only).
     pub centurion: Option<headset::Indices>,
+    /// Last headset error logged, so a repeating one is logged once.
+    pub headset_err: Option<String>,
 }
 
 impl Poller {
@@ -613,10 +615,20 @@ impl Poller {
         };
         let mut scratch = Vec::new();
         match headset::Session::new(&mut link, &mut scratch, false).query(&mut self.centurion) {
-            Ok(b) => Some(b),
-            Err(headset::Error::Offline) => None,
+            Ok(b) => {
+                self.headset_err = None;
+                Some(b)
+            }
+            Err(headset::Error::Offline) => {
+                self.headset_err = None;
+                None
+            }
             Err(e) => {
-                log.push(format!("headset: {}, will redo lookups", e));
+                let msg = e.to_string();
+                if self.headset_err.as_deref() != Some(msg.as_str()) {
+                    log.push(format!("headset: {}, will redo lookups (logged once until it changes)", msg));
+                    self.headset_err = Some(msg);
+                }
                 None
             }
         }
@@ -868,7 +880,8 @@ pub mod tests {
         assert_eq!(poller.centurion, Some(crate::headset::Indices { bridge: 5, battery: 7 }));
         {
             let sent = be.raw_sent.borrow();
-            assert_eq!(sent.len(), 3);
+            // Bridge lookup, battery lookup + confirmation, battery read.
+            assert_eq!(sent.len(), 4);
             assert!(sent.iter().all(|f| f.len() == 64 && f[0] == 0x50));
         }
         be.raw_sent.borrow_mut().clear();
@@ -892,6 +905,19 @@ pub mod tests {
             assert_eq!(poller.centurion, None);
             assert_eq!(!log.is_empty(), logged, "{:?} {:?}", mode, log);
         }
+    }
+
+    #[test]
+    fn repeated_headset_error_logged_once() {
+        use crate::headset::tests::Mode;
+        let mut be = backend(vec![g522(0xFF13, 62, 2), g522(0xFFA0, 64, 3)], no_devices);
+        be.raw_mode = Mode::Silent;
+        let mut poller = Poller::default();
+        let mut log = Vec::new();
+        for _ in 0..5 {
+            poller.poll(&mut be, &mut log);
+        }
+        assert_eq!(log.len(), 1, "{:?}", log);
     }
 
     #[test]

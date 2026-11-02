@@ -1,4 +1,4 @@
-# Report (0.3.0)
+# Report (0.3.3)
 
 Built without Windows or Logitech hardware; checked by unit tests and the
 Windows CI only.
@@ -16,6 +16,20 @@ Windows CI only.
   battery read), offline keeps the cache, any other error clears it, only
   the G522 FFA0 interface 3 gets Centurion frames, FF13/FFA0 never get HID++.
 - Windows code type-checked and clippy-clean for x86_64-pc-windows-msvc.
+
+## 0.3.3 fix (from the real PC's log)
+- log.txt showed the headset at 84-99 % most of the time, but right after
+  runs of "timeout, will redo lookups" it sometimes switched to exactly
+  30 % and stayed there until the next error. HeadsetControl's captures
+  show the G522 auto-sleep feature reads back 0x1E (30 min), and G HUB
+  sends its requests with software ID 0xC/0xD. The lookup accepted any
+  reply with the right feature index, so G HUB's lookup answer could be
+  cached as the battery index.
+- Unit tests: G HUB answers (software ID 0xD) interleaved with ours are
+  ignored and the reading stays 85 %; two lookups that disagree are not
+  cached; ACK then silence with the bridge status "no headset" is Offline
+  (cache kept, status probe frame 50 23 03 00 05 01); a repeating error is
+  logged once.
 
 ## Still unverified (needs the real PC)
 - The G522 replies themselves (real bridge_index, battery_index, percent).
