@@ -362,38 +362,39 @@ pub fn render_strip(
 fn render_stacked(font: &Font, items: &[DeviceItem], theme: Theme, h: u32, s: f32, hovered: bool, drag_unlocked: bool) -> Canvas {
     let n = items.len();
     let px = if n == 1 {
-        (h as f32 * 0.30).clamp(10.0, 28.0)
+        (h as f32 * 0.36).clamp(12.0, 32.0)
     } else {
-        (h as f32 * 0.255).clamp(9.5, 24.0)
+        (h as f32 * 0.315).clamp(11.5, 28.0)
     };
-    let icon_sz = (px * 0.92).max(9.0);
-    let bolt_sz = (px * 0.78).max(7.5);
-    let gap = (3.5 * s).round();
+    let icon_sz = (px * 0.95).max(11.0);
+    let bolt_sz = (px * 0.80).max(8.5);
+    let gap = (4.0 * s).round();
     let pad_x = (7.0 * s).round();
     let bar_h = (2.2 * s).max(2.0);
-    let (ascent, descent) = match font.horizontal_line_metrics(px) {
+    let (ascent, _descent) = match font.horizontal_line_metrics(px) {
         Some(m) => (m.ascent, m.descent),
         None => (px * 0.8, -px * 0.2),
     };
-    let text_h = ascent - descent;
+    // Digits and '%' have no descenders, so use ascent for tight vertical centering.
+    let glyph_h = ascent;
 
     let row_widths: Vec<f32> = items
         .iter()
         .map(|it| {
             let tw = line_width(font, &it.text, px);
-            let bw = if it.charging { gap * 0.6 + bolt_sz * 0.62 } else { 0.0 };
+            let bw = if it.charging { gap * 0.55 + bolt_sz * 0.62 } else { 0.0 };
             icon_sz + gap + tw + bw
         })
         .collect();
     let content_w = row_widths.iter().copied().fold(0.0f32, f32::max).ceil();
-    let w = (content_w + 2.0 * pad_x).ceil().max(24.0) as u32;
+    let w = (content_w + 2.0 * pad_x).ceil().max(28.0) as u32;
 
     let mut c = Canvas::new(w, h);
     draw_hover_or_drag_frame(&mut c, theme, hovered, drag_unlocked, s);
 
-    let bar_gap = (1.5 * s).max(1.0);
-    let row_h = text_h + bar_gap + bar_h;
-    let row_spacing = (3.0 * s).max(2.0);
+    let bar_gap = (2.0 * s).max(1.5);
+    let row_h = glyph_h + bar_gap + bar_h;
+    let row_spacing = (4.0 * s).max(3.0);
     let total_h = row_h * n as f32 + row_spacing * (n.saturating_sub(1)) as f32;
     let top_y = ((h as f32 - total_h) * 0.5).max(2.0 * s);
 
@@ -403,9 +404,9 @@ fn render_stacked(font: &Font, items: &[DeviceItem], theme: Theme, h: u32, s: f3
         if it.low {
             c.fill_rrect(
                 pad_x - 3.0 * s,
-                ry - 1.0 * s,
+                ry - 1.5 * s,
                 content_w + 6.0 * s,
-                row_h + 2.0 * s,
+                row_h + 3.0 * s,
                 (3.5 * s).max(3.0),
                 it.accent,
                 0.20,
@@ -421,7 +422,7 @@ fn render_stacked(font: &Font, items: &[DeviceItem], theme: Theme, h: u32, s: f3
         let icon_rgb = if it.percent.is_none() { theme.muted() } else { theme.fg() };
 
         let x = pad_x;
-        let icon_cy = ry + text_h * 0.52;
+        let icon_cy = ry + glyph_h * 0.52;
         draw_icon(&mut c, it.icon, x + icon_sz * 0.5, icon_cy, icon_sz, icon_rgb, 0.92);
 
         let text_x = x + icon_sz + gap;
@@ -430,24 +431,24 @@ fn render_stacked(font: &Font, items: &[DeviceItem], theme: Theme, h: u32, s: f3
 
         if it.charging {
             let tw = line_width(font, &it.text, px);
-            let bx = text_x + tw + gap * 0.6 + bolt_sz * 0.31;
+            let bx = text_x + tw + gap * 0.55 + bolt_sz * 0.31;
             draw_bolt_icon(&mut c, bx, icon_cy, bolt_sz, it.accent, 1.0);
         }
 
-        let bar_y = ry + text_h + bar_gap;
+        let bar_y = ry + glyph_h + bar_gap;
         draw_bar(&mut c, x, bar_y, content_w, bar_h, it.percent, it.accent, theme);
     }
     c
 }
 
 fn render_inline(font: &Font, items: &[DeviceItem], theme: Theme, h: u32, s: f32, hovered: bool, drag_unlocked: bool) -> Canvas {
-    let px = (h as f32 * 0.29).clamp(10.5, 26.0);
-    let icon_sz = (px * 0.96).max(10.0);
-    let bolt_sz = (px * 0.80).max(8.0);
-    let gap = (4.0 * s).round();
-    let item_gap = (11.0 * s).round();
+    let px = (h as f32 * 0.35).clamp(12.0, 30.0);
+    let icon_sz = (px * 0.96).max(11.5);
+    let bolt_sz = (px * 0.82).max(9.0);
+    let gap = (4.5 * s).round();
+    let item_gap = (12.0 * s).round();
     let pad_x = (8.0 * s).round();
-    let bar_h = (2.5 * s).max(2.0);
+    let bar_h = (3.0 * s).max(2.5);
     let (ascent, descent) = match font.horizontal_line_metrics(px) {
         Some(m) => (m.ascent, m.descent),
         None => (px * 0.8, -px * 0.2),
@@ -511,9 +512,9 @@ fn render_inline(font: &Font, items: &[DeviceItem], theme: Theme, h: u32, s: f32
 }
 
 fn render_minimal(items: &[DeviceItem], theme: Theme, h: u32, s: f32, hovered: bool, drag_unlocked: bool) -> Canvas {
-    let icon_sz = (h as f32 * 0.32).clamp(11.0, 22.0);
-    let bar_w = (22.0 * s).round();
-    let bar_h = (3.5 * s).max(3.0);
+    let icon_sz = (h as f32 * 0.38).clamp(13.0, 26.0);
+    let bar_w = (26.0 * s).round();
+    let bar_h = (4.5 * s).max(3.5);
     let pad_x = (7.0 * s).round();
     let gap = (4.0 * s).round();
     let bolt_sz = (icon_sz * 0.68).max(7.0);
