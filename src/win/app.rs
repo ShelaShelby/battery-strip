@@ -335,7 +335,7 @@ unsafe extern "system" fn enum_fullscreen_win(h: HWND, data: LPARAM) -> BOOL {
         return 1;
     }
     let ex = GetWindowLongW(h, GWL_EXSTYLE) as u32;
-    if (ex & (WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW)) != 0 {
+    if (ex & (WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)) != 0 {
         return 1;
     }
     let cls = class_name(h);
@@ -369,7 +369,7 @@ unsafe extern "system" fn enum_fullscreen_win(h: HWND, data: LPARAM) -> BOOL {
 fn fullscreen_monitors(own: &[HWND]) -> (Vec<HMONITOR>, bool) {
     let mut st: QUERY_USER_NOTIFICATION_STATE = 0;
     let all = unsafe { SHQueryUserNotificationState(&mut st) } == 0
-        && (st == QUNS_RUNNING_D3D_FULL_SCREEN || st == QUNS_PRESENTATION_MODE || st == QUNS_BUSY);
+        && (st == QUNS_RUNNING_D3D_FULL_SCREEN || st == QUNS_PRESENTATION_MODE);
     let mut scan = FsScan { own, fs_mons: Vec::new() };
     unsafe {
         EnumWindows(Some(enum_fullscreen_win), &mut scan as *mut FsScan as LPARAM);
@@ -869,12 +869,15 @@ impl App {
                 unsafe { DestroyWindow(s.hwnd) };
             }
         }
+        // During the very first poll (before any reading arrives), show placeholders
+        // so the user immediately sees the strip is running.
+        let auto_hide = self.settings.auto_hide_offline && self.tracker.last_poll.is_some();
         let items = display::items(
             self.settings.show_mouse,
             self.readings.mouse.as_ref(),
             self.settings.show_headset,
             self.readings.headset.as_ref(),
-            self.settings.auto_hide_offline,
+            auto_hide,
             self.theme,
         );
         for m in &mons {
