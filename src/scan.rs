@@ -505,6 +505,7 @@ pub struct Found {
 pub struct Readings {
     pub mouse: Option<Battery>,
     pub headset: Option<Battery>,
+    pub controller: Option<Battery>,
 }
 
 /// Normal-mode poller: re-read known devices, rescan for missing ones.
@@ -516,6 +517,8 @@ pub struct Poller {
     pub centurion: Option<headset::Indices>,
     /// Last headset error logged, so a repeating one is logged once.
     pub headset_err: Option<String>,
+    /// Last controller error logged, so a repeating one is logged once.
+    pub controller_err: Option<String>,
 }
 
 impl Poller {
@@ -539,6 +542,7 @@ impl Poller {
         if r.headset.is_none() {
             r.headset = self.poll_headset(backend, &infos, log);
         }
+        r.controller = self.poll_controller(backend, &infos, log);
         r
     }
 
@@ -628,6 +632,34 @@ impl Poller {
                 if self.headset_err.as_deref() != Some(msg.as_str()) {
                     log.push(format!("headset: {}, will redo lookups (logged once until it changes)", msg));
                     self.headset_err = Some(msg);
+                }
+                None
+            }
+        }
+    }
+
+    /// Switch Pro / 8BitDo Pro Controller battery read over shared HID.
+    pub fn poll_controller<B: Backend>(&mut self, backend: &mut B, infos: &[HidInfo], log: &mut Vec<String>) -> Option<Battery> {
+        let info = infos.iter().find(|i| crate::controller::is_controller_iface(i))?;
+        let mut link = match backend.open_raw(info) {
+            Ok(l) => l,
+            Err(e) => {
+                if self.controller_err.as_deref() != Some(e.as_str()) {
+                    log.push(format!("controller: open failed ({})", e));
+                    self.controller_err = Some(e);
+                }
+                return None;
+            }
+        };
+        match crate::controller::query(&mut link, info.output_len as usize) {
+            Ok(b) => {
+                self.controller_err = None;
+                b
+            }
+            Err(e) => {
+                if self.controller_err.as_deref() != Some(e.as_str()) {
+                    log.push(format!("controller: {}", e));
+                    self.controller_err = Some(e);
                 }
                 None
             }

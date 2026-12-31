@@ -234,10 +234,30 @@ fn draw_headset_icon(c: &mut Canvas, cx: f32, cy: f32, size: f32, rgb: Rgb, alph
     c.fill_rrect(cx + r - cw * 0.58, cup_y, cw, ch, cw * 0.42, rgb, alpha);
 }
 
+/// Anti-aliased gamepad silhouette: wide rounded shell + D-pad + action dots.
+fn draw_controller_icon(c: &mut Canvas, cx: f32, cy: f32, size: f32, rgb: Rgb, alpha: f32) {
+    let bw = size * 1.12;
+    let bh = size * 0.68;
+    let stroke = (size * 0.11).max(1.1);
+    let y0 = cy - bh * 0.5;
+    c.stroke_rrect(cx - bw * 0.5, y0, bw, bh, bh * 0.44, stroke, rgb, alpha);
+    // D-pad (left side)
+    let dx = cx - bw * 0.22;
+    let bar = (stroke * 0.95).max(1.1);
+    let dlen = bh * 0.42;
+    c.fill_rrect(dx - dlen * 0.5, cy - bar * 0.5, dlen, bar, bar * 0.4, rgb, alpha);
+    c.fill_rrect(dx - bar * 0.5, cy - dlen * 0.5, bar, dlen, bar * 0.4, rgb, alpha);
+    // Two action buttons (right side)
+    let dot_r = (size * 0.085).max(0.9);
+    c.fill_circle(cx + bw * 0.19, cy + bh * 0.08, dot_r, rgb, alpha);
+    c.fill_circle(cx + bw * 0.29, cy - bh * 0.08, dot_r, rgb, alpha);
+}
+
 fn draw_icon(c: &mut Canvas, kind: IconKind, cx: f32, cy: f32, size: f32, rgb: Rgb, alpha: f32) {
     match kind {
         IconKind::Mouse => draw_mouse_icon(c, cx, cy, size, rgb, alpha),
         IconKind::Headset => draw_headset_icon(c, cx, cy, size, rgb, alpha),
+        IconKind::Controller => draw_controller_icon(c, cx, cy, size, rgb, alpha),
     }
 }
 
@@ -352,9 +372,10 @@ pub fn render_strip(
         return Canvas::new(1, h);
     }
 
+    // With 3+ active devices, automatically use side-by-side Inline so rows stay crisp.
     match style {
-        Style::Stacked => render_stacked(font, items, theme, h, s, hovered, drag_unlocked),
-        Style::Inline => render_inline(font, items, theme, h, s, hovered, drag_unlocked),
+        Style::Stacked if items.len() <= 2 => render_stacked(font, items, theme, h, s, hovered, drag_unlocked),
+        Style::Stacked | Style::Inline => render_inline(font, items, theme, h, s, hovered, drag_unlocked),
         Style::Minimal => render_minimal(items, theme, h, s, hovered, drag_unlocked),
     }
 }
@@ -730,25 +751,14 @@ pub fn render_flyout(
 
 /// Render a crisp BGRA battery icon for the system tray reflecting the
 /// lowest active battery reading (or grey outline when offline).
-pub fn render_tray_icon(size: u32, mouse: Option<Battery>, headset: Option<Battery>) -> Vec<u8> {
+pub fn render_tray_icon(size: u32, mouse: Option<Battery>, headset: Option<Battery>, controller: Option<Battery>) -> Vec<u8> {
     let s = size.clamp(16, 64);
     let mut c = Canvas::new(s, s);
     let f = s as f32;
 
-    // Pick lowest active battery (preferring non-charging low battery for urgency).
-    let chosen: Option<Battery> = match (mouse, headset) {
-        (Some(a), Some(b)) => {
-            if a.percent <= b.percent {
-                Some(a)
-            } else {
-                Some(b)
-            }
-        }
-        (Some(a), None) => Some(a),
-        (None, Some(b)) => Some(b),
-        (None, None) => None,
-    };
-    let any_low = [mouse, headset].iter().flatten().any(|b| !b.charging && b.percent < 20);
+    let all = [mouse, headset, controller];
+    let chosen: Option<Battery> = all.iter().flatten().copied().min_by_key(|b| b.percent);
+    let any_low = all.iter().flatten().any(|b| !b.charging && b.percent < 20);
     let accent = Theme::Dark.accent(chosen.as_ref());
 
     // Battery shell
@@ -955,7 +965,7 @@ mod tests {
             approx: false,
             charging: false,
         };
-        let items = crate::display::items(true, Some(&b1), true, Some(&b2), false, Theme::Dark);
+        let items = crate::display::items(true, Some(&b1), true, Some(&b2), true, None, false, Theme::Dark);
         for style in [Style::Stacked, Style::Inline, Style::Minimal] {
             let c = render_strip(&font, &items, style, Theme::Dark, 48, 96, false, false);
             assert_eq!(c.h, 48);
@@ -991,6 +1001,7 @@ mod tests {
                 approx: false,
                 charging: false,
             }),
+            None,
             None,
         );
         assert_eq!(px.len(), 32 * 32 * 4);

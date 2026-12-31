@@ -85,13 +85,15 @@ impl DeviceHistory {
 pub struct Tracker {
     pub mouse: DeviceHistory,
     pub headset: DeviceHistory,
+    pub controller: DeviceHistory,
     pub last_poll: Option<Instant>,
 }
 
 impl Tracker {
-    pub fn record(&mut self, at: Instant, mouse: Option<&Battery>, headset: Option<&Battery>) {
+    pub fn record(&mut self, at: Instant, mouse: Option<&Battery>, headset: Option<&Battery>, controller: Option<&Battery>) {
         self.mouse.record(at, mouse);
         self.headset.record(at, headset);
+        self.controller.record(at, controller);
         self.last_poll = Some(at);
     }
 }

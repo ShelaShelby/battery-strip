@@ -2,6 +2,7 @@
 #![cfg_attr(not(windows), allow(dead_code))]
 
 mod alert;
+mod controller;
 mod display;
 mod headset;
 mod hidpp;

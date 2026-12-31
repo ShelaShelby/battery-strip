@@ -66,6 +66,7 @@ pub fn colour(b: Option<&Battery>) -> Rgb {
 pub enum IconKind {
     Mouse,
     Headset,
+    Controller,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -104,11 +105,14 @@ pub fn device_item(icon: IconKind, b: Option<&Battery>, theme: Theme) -> DeviceI
 }
 
 /// Device items to display given toggles, auto-hide, and taskbar theme.
+#[allow(clippy::too_many_arguments)]
 pub fn items(
     show_mouse: bool,
     mouse: Option<&Battery>,
     show_headset: bool,
     headset: Option<&Battery>,
+    show_controller: bool,
+    controller: Option<&Battery>,
     auto_hide_offline: bool,
     theme: Theme,
 ) -> Vec<DeviceItem> {
@@ -118,6 +122,9 @@ pub fn items(
     }
     if show_headset && (!auto_hide_offline || headset.is_some()) {
         v.push(device_item(IconKind::Headset, headset, theme));
+    }
+    if show_controller && (!auto_hide_offline || controller.is_some()) {
+        v.push(device_item(IconKind::Controller, controller, theme));
     }
     v
 }
@@ -149,17 +156,22 @@ mod tests {
 
     #[test]
     fn items_respect_toggles_and_auto_hide() {
-        let v = items(true, Some(&b(85, false)), true, None, true, Theme::Dark);
+        let v = items(true, Some(&b(85, false)), true, None, true, None, true, Theme::Dark);
         assert_eq!(v.len(), 1);
         assert_eq!(v[0].icon, IconKind::Mouse);
         assert_eq!(v[0].text, "85%");
         assert!(!v[0].low);
 
-        let v = items(true, Some(&b(85, false)), true, None, false, Theme::Dark);
+        let v = items(true, Some(&b(85, false)), true, None, true, Some(&b(75, false)), true, Theme::Dark);
+        assert_eq!(v.len(), 2);
+        assert_eq!(v[1].icon, IconKind::Controller);
+        assert_eq!(v[1].text, "75%");
+
+        let v = items(true, Some(&b(85, false)), true, None, false, None, false, Theme::Dark);
         assert_eq!(v.len(), 2);
         assert_eq!(v[1].text, "--");
 
-        let v = items(false, None, true, Some(&b(12, false)), true, Theme::Light);
+        let v = items(false, None, true, Some(&b(12, false)), false, None, true, Theme::Light);
         assert_eq!(v.len(), 1);
         assert!(v[0].low);
         assert_eq!(v[0].text, "12%");

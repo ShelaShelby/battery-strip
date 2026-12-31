@@ -58,6 +58,7 @@ static DEVICES_CHANGED: AtomicBool = AtomicBool::new(false);
 
 const CMD_MOUSE: u32 = 10;
 const CMD_HEADSET: u32 = 11;
+const CMD_CONTROLLER: u32 = 17;
 const CMD_AUTOSTART: u32 = 12;
 const CMD_REFRESH: u32 = 13;
 const CMD_LOGDIR: u32 = 14;
@@ -368,8 +369,7 @@ unsafe extern "system" fn enum_fullscreen_win(h: HWND, data: LPARAM) -> BOOL {
 /// fullscreen / presentation mode.
 fn fullscreen_monitors(own: &[HWND]) -> (Vec<HMONITOR>, bool) {
     let mut st: QUERY_USER_NOTIFICATION_STATE = 0;
-    let all = unsafe { SHQueryUserNotificationState(&mut st) } == 0
-        && (st == QUNS_RUNNING_D3D_FULL_SCREEN || st == QUNS_PRESENTATION_MODE);
+    let all = unsafe { SHQueryUserNotificationState(&mut st) } == 0 && (st == QUNS_RUNNING_D3D_FULL_SCREEN || st == QUNS_PRESENTATION_MODE);
     let mut scan = FsScan { own, fs_mons: Vec::new() };
     unsafe {
         EnumWindows(Some(enum_fullscreen_win), &mut scan as *mut FsScan as LPARAM);
@@ -416,9 +416,9 @@ fn present(hwnd: HWND, c: &Canvas, x: i32, y: i32) -> bool {
     }
 }
 
-fn make_icon(mouse: Option<Battery>, headset: Option<Battery>) -> HICON {
+fn make_icon(mouse: Option<Battery>, headset: Option<Battery>, controller: Option<Battery>) -> HICON {
     let s = unsafe { GetSystemMetrics(SM_CXSMICON) }.clamp(16, 64);
-    let px = render::render_tray_icon(s as u32, mouse, headset);
+    let px = render::render_tray_icon(s as u32, mouse, headset, controller);
     unsafe {
         let dc = GetDC(std::ptr::null_mut());
         let mut bmi: BITMAPINFO = std::mem::zeroed();
@@ -554,9 +554,10 @@ impl App {
         nid.uCallbackMessage = WM_APP_TRAY;
         nid.hIcon = self.icon;
         let tip = format!(
-            "Battery Strip\nMouse {}\nHeadset {}",
+            "Battery Strip\nMouse {}\nHeadset {}\nController {}",
             fmt_tip_reading(self.readings.mouse.as_ref(), self.tracker.mouse.estimate()),
-            fmt_tip_reading(self.readings.headset.as_ref(), self.tracker.headset.estimate())
+            fmt_tip_reading(self.readings.headset.as_ref(), self.tracker.headset.estimate()),
+            fmt_tip_reading(self.readings.controller.as_ref(), self.tracker.controller.estimate())
         );
         set_wstr(&mut nid.szTip, &tip);
         nid
@@ -572,7 +573,7 @@ impl App {
     }
 
     fn rebuild_tray_icon(&mut self) {
-        let new_icon = make_icon(self.readings.mouse, self.readings.headset);
+        let new_icon = make_icon(self.readings.mouse, self.readings.headset, self.readings.controller);
         let old = std::mem::replace(&mut self.icon, new_icon);
         self.update_tray();
         if !old.is_null() {
@@ -594,7 +595,11 @@ impl App {
         if !self.settings.low_battery_alerts {
             return;
         }
-        for (device, b) in [(Device::Mouse, self.readings.mouse), (Device::Headset, self.readings.headset)] {
+        for (device, b) in [
+            (Device::Mouse, self.readings.mouse),
+            (Device::Headset, self.readings.headset),
+            (Device::Controller, self.readings.controller),
+        ] {
             if self.alerts.check(device, b.as_ref()) {
                 if let Some(b) = b {
                     let (title, text) = alert::message(device, &b);
@@ -720,8 +725,9 @@ impl App {
         }
         let m_status = telemetry::status_line(self.readings.mouse.as_ref(), self.tracker.mouse.estimate());
         let h_status = telemetry::status_line(self.readings.headset.as_ref(), self.tracker.headset.estimate());
+        let c_status = telemetry::status_line(self.readings.controller.as_ref(), self.tracker.controller.estimate());
         let ago = telemetry::format_ago(Instant::now(), self.tracker.last_poll);
-        let devs = [
+        let mut devs = vec![
             FlyoutDevice {
                 icon: IconKind::Mouse,
                 name: "Mouse",
@@ -735,6 +741,14 @@ impl App {
                 status: &h_status,
             },
         ];
+        if self.settings.show_controller {
+            devs.push(FlyoutDevice {
+                icon: IconKind::Controller,
+                name: "Controller",
+                battery: self.readings.controller,
+                status: &c_status,
+            });
+        }
         let (canvas, refresh_rect) = render::render_flyout(font, &devs, &ago, self.theme, dpi, self.flyout.refresh_hovered);
         self.flyout.refresh_rect = refresh_rect;
 
@@ -877,6 +891,8 @@ impl App {
             self.readings.mouse.as_ref(),
             self.settings.show_headset,
             self.readings.headset.as_ref(),
+            self.settings.show_controller,
+            self.readings.controller.as_ref(),
             auto_hide,
             self.theme,
         );
@@ -990,7 +1006,8 @@ impl App {
         };
         let changed = r != self.readings;
         self.readings = r;
-        self.tracker.record(Instant::now(), r.mouse.as_ref(), r.headset.as_ref());
+        self.tracker
+            .record(Instant::now(), r.mouse.as_ref(), r.headset.as_ref(), r.controller.as_ref());
         if changed {
             self.rebuild_tray_icon();
         } else {
@@ -1105,6 +1122,11 @@ impl App {
             format!("Show headset  ({})", fmt_reading(self.readings.headset.as_ref())),
             self.settings.show_headset,
         ));
+        v.push((
+            CMD_CONTROLLER,
+            format!("Show controller  ({})", fmt_reading(self.readings.controller.as_ref())),
+            self.settings.show_controller,
+        ));
         v.push((CMD_AUTO_HIDE, "Auto-hide offline devices".into(), self.settings.auto_hide_offline));
         v.push((
             CMD_ALERTS,
@@ -1147,6 +1169,10 @@ impl App {
             }
             CMD_HEADSET => {
                 self.settings.show_headset = !self.settings.show_headset;
+                self.save_settings();
+            }
+            CMD_CONTROLLER => {
+                self.settings.show_controller = !self.settings.show_controller;
                 self.save_settings();
             }
             CMD_AUTO_HIDE => {
@@ -1562,6 +1588,7 @@ fn spawn_poller(hwnd: HWND, shared: Arc<Mutex<Readings>>, log_path: PathBuf, rx:
             if let (None, Some(infos)) = (readings.headset, &infos) {
                 publish(Readings {
                     headset: last.and_then(|l| l.headset),
+                    controller: last.and_then(|l| l.controller),
                     ..readings
                 });
                 let h = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -1573,15 +1600,25 @@ fn spawn_poller(hwnd: HWND, shared: Arc<Mutex<Readings>>, log_path: PathBuf, rx:
                     None
                 });
             }
+            if let Some(infos) = &infos {
+                let c = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    poller.poll_controller(&mut WinBackend, infos, &mut log)
+                }));
+                readings.controller = c.unwrap_or_else(|_| {
+                    log.push("controller poll failed unexpectedly (panic); will retry".into());
+                    None
+                });
+            }
             if last != Some(readings) {
                 log.push(format!(
-                    "mouse {} | headset {}",
+                    "mouse {} | headset {} | controller {}",
                     fmt_reading(readings.mouse.as_ref()),
-                    fmt_reading(readings.headset.as_ref())
+                    fmt_reading(readings.headset.as_ref()),
+                    fmt_reading(readings.controller.as_ref())
                 ));
                 last = Some(readings);
             }
-            found_nothing = readings.mouse.is_none() && readings.headset.is_none();
+            found_nothing = readings.mouse.is_none() && readings.headset.is_none() && readings.controller.is_none();
             logfile::append(&log_path, &log);
             publish(readings);
             match rx.recv_timeout(POLL) {
@@ -1694,7 +1731,7 @@ pub fn run() -> i32 {
             theme: taskbar_theme(),
             strips: Vec::new(),
             monitors: Vec::new(),
-            icon: make_icon(None, None),
+            icon: make_icon(None, None, None),
             flyout: Flyout {
                 hwnd: flyout_hwnd,
                 shown: false,

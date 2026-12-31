@@ -16,6 +16,7 @@ pub const RESET: u8 = 25;
 pub enum Device {
     Mouse,
     Headset,
+    Controller,
 }
 
 impl Device {
@@ -23,6 +24,7 @@ impl Device {
         match self {
             Device::Mouse => "Mouse",
             Device::Headset => "Headset",
+            Device::Controller => "Controller",
         }
     }
 }
@@ -30,12 +32,12 @@ impl Device {
 #[derive(Debug)]
 pub struct LowAlert {
     /// Per device: a drop below LOW may notify.
-    armed: [bool; 2],
+    armed: [bool; 3],
 }
 
 impl Default for LowAlert {
     fn default() -> Self {
-        LowAlert { armed: [true; 2] }
+        LowAlert { armed: [true; 3] }
     }
 }
 

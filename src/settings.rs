@@ -2,8 +2,8 @@
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Style {
-    #[default]
     Stacked,
+    #[default]
     Inline,
     Minimal,
 }
@@ -31,6 +31,7 @@ impl Style {
 pub struct Settings {
     pub show_mouse: bool,
     pub show_headset: bool,
+    pub show_controller: bool,
     /// Monitor device names (e.g. \\.\DISPLAY2) where the strip is hidden.
     pub hidden_monitors: Vec<String>,
     /// Fallback placement when the tray rect is unknown: logical px from the
@@ -54,11 +55,12 @@ impl Default for Settings {
         Settings {
             show_mouse: true,
             show_headset: true,
+            show_controller: true,
             hidden_monitors: vec![],
             fallback_offset_x: 140,
             fallback_offset_y: 0,
             low_battery_alerts: false,
-            style: Style::Stacked,
+            style: Style::Inline,
             auto_hide_offline: true,
             click_through: false,
             monitor_offsets: vec![],
@@ -121,6 +123,7 @@ impl Settings {
             match k.trim() {
                 "show_mouse" => s.show_mouse = parse_bool(v).unwrap_or(s.show_mouse),
                 "show_headset" => s.show_headset = parse_bool(v).unwrap_or(s.show_headset),
+                "show_controller" => s.show_controller = parse_bool(v).unwrap_or(s.show_controller),
                 "hidden_monitors" => s.hidden_monitors = v.split('|').map(|m| m.trim().to_string()).filter(|m| !m.is_empty()).collect(),
                 "fallback_offset_x" => s.fallback_offset_x = v.parse::<i32>().map(|x| x.clamp(0, 4000)).unwrap_or(s.fallback_offset_x),
                 "fallback_offset_y" => s.fallback_offset_y = v.parse::<i32>().map(|x| x.clamp(-500, 500)).unwrap_or(s.fallback_offset_y),
@@ -137,9 +140,10 @@ impl Settings {
 
     pub fn serialize(&self) -> String {
         format!(
-            "# Battery Strip settings\nshow_mouse={}\nshow_headset={}\nhidden_monitors={}\n# fallback placement if the tray area cannot be read (logical px)\nfallback_offset_x={}\nfallback_offset_y={}\nlow_battery_alerts={}\nstyle={}\nauto_hide_offline={}\nclick_through={}\nmonitor_offsets={}\n",
+            "# Battery Strip settings\nshow_mouse={}\nshow_headset={}\nshow_controller={}\nhidden_monitors={}\n# fallback placement if the tray area cannot be read (logical px)\nfallback_offset_x={}\nfallback_offset_y={}\nlow_battery_alerts={}\nstyle={}\nauto_hide_offline={}\nclick_through={}\nmonitor_offsets={}\n",
             self.show_mouse as u8,
             self.show_headset as u8,
+            self.show_controller as u8,
             self.hidden_monitors.join("|"),
             self.fallback_offset_x,
             self.fallback_offset_y,

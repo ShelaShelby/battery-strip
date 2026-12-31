@@ -102,7 +102,7 @@ fn read_info(path: &str) -> Option<HidInfo> {
         interface: interface_from_path(path),
         ..Default::default()
     };
-    if attr.VendorID != crate::hidpp::VID_LOGITECH {
+    if attr.VendorID != crate::hidpp::VID_LOGITECH && attr.VendorID != crate::controller::VID_NINTENDO {
         return Some(info);
     }
     let mut pp: PHIDP_PREPARSED_DATA = 0;
@@ -326,15 +326,22 @@ impl Link for WinLink {
     }
 }
 
-/// The Centurion collection: 64-byte WriteFile, 64-byte overlapped reads.
+/// Raw HID link (Centurion headset or Switch Pro / 8BitDo controller).
 pub struct WinRawLink {
+    out_len: usize,
     reader: Reader,
     write_event: Handle,
 }
 
 impl RawLink for WinRawLink {
     fn write(&mut self, buf: &[u8]) -> Result<(), String> {
-        overlapped_write(self.reader.file.0, self.write_event.0, buf)
+        if self.out_len > buf.len() {
+            let mut padded = vec![0u8; self.out_len];
+            padded[..buf.len()].copy_from_slice(buf);
+            overlapped_write(self.reader.file.0, self.write_event.0, &padded)
+        } else {
+            overlapped_write(self.reader.file.0, self.write_event.0, buf)
+        }
     }
 
     fn read(&mut self, timeout: Duration) -> Result<Option<Vec<u8>>, String> {
@@ -362,7 +369,11 @@ impl Backend for WinBackend {
     type L = WinLink;
 
     fn enumerate(&mut self) -> Result<Vec<HidInfo>, String> {
-        enumerate_all().map(|v| v.into_iter().filter(|i| i.vid == crate::hidpp::VID_LOGITECH).collect())
+        enumerate_all().map(|v| {
+            v.into_iter()
+                .filter(|i| i.vid == crate::hidpp::VID_LOGITECH || i.vid == crate::controller::VID_NINTENDO)
+                .collect()
+        })
     }
 
     fn open(&mut self, info: &HidInfo, sibling: Option<&HidInfo>) -> Result<WinLink, String> {
@@ -390,12 +401,14 @@ impl Backend for WinBackend {
 
     fn open_raw(&mut self, info: &HidInfo) -> Result<WinRawLink, String> {
         let h = open_path(&info.path, GENERIC_READ | GENERIC_WRITE, true)?;
-        let reader = Reader::new(h, crate::headset::FRAME_LEN)?;
+        let read_len = crate::headset::FRAME_LEN.max(info.input_len as usize);
+        let reader = Reader::new(h, read_len)?;
         let ev = unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) };
         if ev.is_null() {
             return Err(last_error());
         }
         Ok(WinRawLink {
+            out_len: info.output_len as usize,
             reader,
             write_event: Handle(ev),
         })
