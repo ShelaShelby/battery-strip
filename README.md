@@ -8,14 +8,19 @@ M 85%      <- mouse   (Logitech G PRO 2 LIGHTSPEED)
 H 60%      <- headset (Logitech G522 LIGHTSPEED)
 ```
 
-* Green above 50 %, yellow 20–50 %, red below 20 %, blue while charging,
-  grey (`--`) when disconnected / asleep / unreadable. A number is only ever
-  shown when the device reported it. `~50%` means it is an estimate: the
-  device reported only a coarse level, or only its battery voltage. A full
-  battery that is still plugged in shows its normal colour, not blue.
-* Placed just left of the notification area (secondary taskbars: at a
-  configurable offset from the right end), sized to the taskbar, per-monitor
-  DPI aware, click-through, hidden while a fullscreen app is in front.
+* Native Windows 11 look: crisp vector mouse & headset icons, charging
+  lightning bolt, automatic light/dark taskbar theme detection, slim
+  colour-coded battery progress bars (green > 50 %, yellow 20–50 %, red
+  < 20 % with subtle alert pill, blue while charging), and three layouts
+  (**Stacked**, **Inline**, **Minimal bars**).
+* Smart auto-hide for offline/asleep devices (on by default) and a dynamic
+  system tray icon reflecting the lowest active battery level.
+* Interactive by default (toggleable to click-through): click the strip for
+  a Fluent-style flyout card with drain-rate / charge-time estimates, last
+  updated time, and one-click refresh; right-click for settings; unlock to
+  drag and save custom positions per monitor.
+* Fullscreen-aware across all monitors (including borderless fullscreen
+  games on non-focused monitors) with flicker-free taskbar z-order handling.
 * Reads the battery over HID++ 2.0 (UNIFIED_BATTERY 0x1004, then
   BATTERY_STATUS 0x1000, BATTERY_VOLTAGE 0x1001, ADC_MEASUREMENT 0x1F20).
   Devices are opened in shared mode and only read-only queries are sent, so

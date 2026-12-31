@@ -11,6 +11,7 @@ mod preview;
 mod render;
 mod scan;
 mod settings;
+mod telemetry;
 #[cfg(windows)]
 mod win;
 

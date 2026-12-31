@@ -24,6 +24,7 @@ impl Rect {
     pub fn intersect(&self, o: &Rect) -> Rect {
         Rect::new(self.l.max(o.l), self.t.max(o.t), self.r.min(o.r), self.b.min(o.b))
     }
+    #[allow(dead_code)]
     pub fn contains(&self, o: &Rect) -> bool {
         o.l >= self.l && o.t >= self.t && o.r <= self.r && o.b <= self.b
     }
@@ -69,6 +70,7 @@ pub fn visible_taskbar(tb: &Rect, mon: &Rect) -> Option<Rect> {
 }
 
 /// Font pixel size for the strip, from the taskbar thickness.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn font_px(thickness: i32, lines: usize) -> f32 {
     let f = match lines {
         0 | 1 => thickness as f32 * 0.36,
@@ -79,6 +81,7 @@ pub fn font_px(thickness: i32, lines: usize) -> f32 {
 
 pub struct Placement {
     pub rect: Rect,
+    #[cfg_attr(not(test), allow(dead_code))]
     pub used_tray: bool,
 }
 
@@ -133,6 +136,7 @@ fn overlaps_enough(vis: &Rect, t: &Rect) -> bool {
 }
 
 /// Halo/outline radius in physical px for a dpi (1 px up to 191 dpi).
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn outline_px(dpi: u32) -> u32 {
     1 + dpi.saturating_sub(96) / 96
 }

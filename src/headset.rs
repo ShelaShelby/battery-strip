@@ -193,7 +193,11 @@ impl fmt::Display for Error {
                 write!(f, "battery feature 0x{:04X} not supported (index 0)", FEATURE_BATTERY_SOC)
             }
             Error::LookupMismatch(a, b) => {
-                write!(f, "battery lookup gave index 0x{:02X} then 0x{:02X} (reply to another program?)", a, b)
+                write!(
+                    f,
+                    "battery lookup gave index 0x{:02X} then 0x{:02X} (reply to another program?)",
+                    a, b
+                )
             }
             Error::Invalid(e) => write!(f, "invalid reply: {}", e),
         }
@@ -573,15 +577,33 @@ pub mod tests {
         assert_eq!(bridge_reply(&bytes("05 10 00 04 00 FF 07 05"), 5, 7, 0), BridgeReply::Rejected);
         assert_eq!(bridge_reply(&bytes("FF 05 11 0B"), 5, 7, 0), BridgeReply::SendRejected);
         // Other bridge, other sub feature, short connection event.
-        assert_eq!(bridge_reply(&bytes("06 10 00 06 00 07 00 55 00 01"), 5, 7, 0), BridgeReply::Unrelated);
-        assert_eq!(bridge_reply(&bytes("05 10 00 06 00 08 00 55 00 01"), 5, 7, 0), BridgeReply::Unrelated);
-        assert_eq!(bridge_reply(&bytes("05 10 00 06 01 07 00 55 00 01"), 5, 7, 0), BridgeReply::Unrelated);
+        assert_eq!(
+            bridge_reply(&bytes("06 10 00 06 00 07 00 55 00 01"), 5, 7, 0),
+            BridgeReply::Unrelated
+        );
+        assert_eq!(
+            bridge_reply(&bytes("05 10 00 06 00 08 00 55 00 01"), 5, 7, 0),
+            BridgeReply::Unrelated
+        );
+        assert_eq!(
+            bridge_reply(&bytes("05 10 00 06 01 07 00 55 00 01"), 5, 7, 0),
+            BridgeReply::Unrelated
+        );
         assert_eq!(bridge_reply(&bytes("05 00 00"), 5, 7, 0), BridgeReply::Unrelated);
         assert_eq!(bridge_reply(&bytes("05"), 5, 7, 0), BridgeReply::Unrelated);
         // Another program's answer (G HUB, software ID 0xD) or another function.
-        assert_eq!(bridge_reply(&bytes("05 10 00 06 00 07 0D 1E 01 10"), 5, 7, 0), BridgeReply::Unrelated);
-        assert_eq!(bridge_reply(&bytes("05 10 00 06 00 07 11 55 00 01"), 5, 7, 0), BridgeReply::Unrelated);
-        assert_eq!(bridge_reply(&bytes("05 10 00 06 00 07 01 55 00 01"), 5, 7, 0), BridgeReply::Answer(&[0x55, 0, 1]));
+        assert_eq!(
+            bridge_reply(&bytes("05 10 00 06 00 07 0D 1E 01 10"), 5, 7, 0),
+            BridgeReply::Unrelated
+        );
+        assert_eq!(
+            bridge_reply(&bytes("05 10 00 06 00 07 11 55 00 01"), 5, 7, 0),
+            BridgeReply::Unrelated
+        );
+        assert_eq!(
+            bridge_reply(&bytes("05 10 00 06 00 07 01 55 00 01"), 5, 7, 0),
+            BridgeReply::Answer(&[0x55, 0, 1])
+        );
         // Another program's rejection of a different sub feature.
         assert_eq!(bridge_reply(&bytes("05 10 00 04 00 FF 09 05"), 5, 7, 0), BridgeReply::Unrelated);
     }
@@ -783,7 +805,10 @@ pub mod tests {
         let mut d = Flaky(FakeHeadset::new(Mode::Online), 0);
         let mut log = Vec::new();
         let mut cache = None;
-        assert_eq!(Session::new(&mut d, &mut log, false).query(&mut cache), Err(Error::LookupMismatch(7, 8)));
+        assert_eq!(
+            Session::new(&mut d, &mut log, false).query(&mut cache),
+            Err(Error::LookupMismatch(7, 8))
+        );
         assert_eq!(cache, None);
     }
 

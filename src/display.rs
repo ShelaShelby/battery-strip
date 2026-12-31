@@ -1,57 +1,123 @@
-//! What is shown: text and colour per device.
+//! What is shown: device items, colours, and Windows 11 theme palette.
 
 use crate::hidpp::Battery;
 
 pub type Rgb = [u8; 3];
 
 pub const GREEN: Rgb = [0x4C, 0xD9, 0x64];
-pub const YELLOW: Rgb = [0xFF, 0xC8, 0x00];
+pub const YELLOW: Rgb = [0xFF, 0xB9, 0x00];
 pub const RED: Rgb = [0xFF, 0x45, 0x3A];
 pub const BLUE: Rgb = [0x3F, 0x9B, 0xFF];
-pub const GREY: Rgb = [0xA0, 0xA0, 0xA0];
+pub const GREY: Rgb = [0x8E, 0x8E, 0x93];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Theme {
+    #[default]
+    Dark,
+    Light,
+}
+
+impl Theme {
+    pub fn fg(self) -> Rgb {
+        match self {
+            Theme::Dark => [0xF5, 0xF5, 0xF7],
+            Theme::Light => [0x1C, 0x1C, 0x1E],
+        }
+    }
+
+    pub fn muted(self) -> Rgb {
+        match self {
+            Theme::Dark => [0x9A, 0x9A, 0xA2],
+            Theme::Light => [0x6E, 0x6E, 0x76],
+        }
+    }
+
+    pub fn track(self) -> Rgb {
+        match self {
+            Theme::Dark => [0xFF, 0xFF, 0xFF],
+            Theme::Light => [0x00, 0x00, 0x00],
+        }
+    }
+
+    /// Accent colour tuned slightly for readability on light taskbars.
+    pub fn accent(self, b: Option<&Battery>) -> Rgb {
+        match (self, b) {
+            (_, None) => GREY,
+            (Theme::Light, Some(b)) if b.charging => [0x00, 0x67, 0xC0],
+            (Theme::Dark, Some(b)) if b.charging => BLUE,
+            (Theme::Light, Some(b)) if b.percent > 50 => [0x10, 0x89, 0x3E],
+            (Theme::Dark, Some(b)) if b.percent > 50 => GREEN,
+            (Theme::Light, Some(b)) if b.percent >= 20 => [0xC6, 0x7C, 0x00],
+            (Theme::Dark, Some(b)) if b.percent >= 20 => YELLOW,
+            (Theme::Light, Some(_)) => [0xD1, 0x24, 0x2F],
+            (Theme::Dark, Some(_)) => RED,
+        }
+    }
+}
 
 /// Green above 50 %, yellow 20..=50 %, red below 20 %, blue while charging,
 /// grey when unknown / disconnected / asleep.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn colour(b: Option<&Battery>) -> Rgb {
-    match b {
-        None => GREY,
-        Some(b) if b.charging => BLUE,
-        Some(b) if b.percent > 50 => GREEN,
-        Some(b) if b.percent >= 20 => YELLOW,
-        Some(_) => RED,
-    }
+    Theme::Dark.accent(b)
 }
 
-/// "M 85%", "H --", "M ~50%" (coarse level only).
-pub fn text(label: char, b: Option<&Battery>) -> String {
-    match b {
-        None => format!("{} --", label),
-        Some(b) if b.approx => format!("{} ~{}%", label, b.percent),
-        Some(b) => format!("{} {}%", label, b.percent),
-    }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IconKind {
+    Mouse,
+    Headset,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Line {
+pub struct DeviceItem {
+    pub icon: IconKind,
     pub text: String,
-    pub colour: Rgb,
+    pub percent: Option<u8>,
+    pub charging: bool,
+    pub approx: bool,
+    pub low: bool,
+    pub accent: Rgb,
 }
 
-pub fn line(label: char, b: Option<&Battery>) -> Line {
-    Line {
-        text: text(label, b),
-        colour: colour(b),
+pub fn pct_text(b: Option<&Battery>) -> String {
+    match b {
+        None => "--".into(),
+        Some(b) if b.approx => format!("~{}%", b.percent),
+        Some(b) => format!("{}%", b.percent),
     }
 }
 
-/// Lines to draw given the toggles.
-pub fn lines(show_mouse: bool, mouse: Option<&Battery>, show_headset: bool, headset: Option<&Battery>) -> Vec<Line> {
+pub fn device_item(icon: IconKind, b: Option<&Battery>, theme: Theme) -> DeviceItem {
+    let percent = b.map(|x| x.percent);
+    let charging = b.map(|x| x.charging).unwrap_or(false);
+    let approx = b.map(|x| x.approx).unwrap_or(false);
+    let low = b.map(|x| !x.charging && x.percent < 20).unwrap_or(false);
+    DeviceItem {
+        icon,
+        text: pct_text(b),
+        percent,
+        charging,
+        approx,
+        low,
+        accent: theme.accent(b),
+    }
+}
+
+/// Device items to display given toggles, auto-hide, and taskbar theme.
+pub fn items(
+    show_mouse: bool,
+    mouse: Option<&Battery>,
+    show_headset: bool,
+    headset: Option<&Battery>,
+    auto_hide_offline: bool,
+    theme: Theme,
+) -> Vec<DeviceItem> {
     let mut v = Vec::new();
-    if show_mouse {
-        v.push(line('M', mouse));
+    if show_mouse && (!auto_hide_offline || mouse.is_some()) {
+        v.push(device_item(IconKind::Mouse, mouse, theme));
     }
-    if show_headset {
-        v.push(line('H', headset));
+    if show_headset && (!auto_hide_offline || headset.is_some()) {
+        v.push(device_item(IconKind::Headset, headset, theme));
     }
     v
 }
@@ -82,30 +148,20 @@ mod tests {
     }
 
     #[test]
-    fn text_formatting() {
-        assert_eq!(text('M', Some(&b(85, false))), "M 85%");
-        assert_eq!(text('H', Some(&b(60, true))), "H 60%");
-        assert_eq!(text('H', None), "H --");
-        assert_eq!(text('M', Some(&b(100, false))), "M 100%");
-        let a = Battery {
-            percent: 50,
-            approx: true,
-            charging: false,
-        };
-        assert_eq!(text('M', Some(&a)), "M ~50%");
-    }
+    fn items_respect_toggles_and_auto_hide() {
+        let v = items(true, Some(&b(85, false)), true, None, true, Theme::Dark);
+        assert_eq!(v.len(), 1);
+        assert_eq!(v[0].icon, IconKind::Mouse);
+        assert_eq!(v[0].text, "85%");
+        assert!(!v[0].low);
 
-    #[test]
-    fn lines_respect_toggles() {
-        assert_eq!(lines(true, None, true, None).len(), 2);
-        let l = lines(false, None, true, Some(&b(5, false)));
-        assert_eq!(
-            l,
-            vec![Line {
-                text: "H 5%".into(),
-                colour: RED
-            }]
-        );
-        assert!(lines(false, None, false, None).is_empty());
+        let v = items(true, Some(&b(85, false)), true, None, false, Theme::Dark);
+        assert_eq!(v.len(), 2);
+        assert_eq!(v[1].text, "--");
+
+        let v = items(false, None, true, Some(&b(12, false)), true, Theme::Light);
+        assert_eq!(v.len(), 1);
+        assert!(v[0].low);
+        assert_eq!(v[0].text, "12%");
     }
 }
