@@ -43,7 +43,7 @@ const TIMER_RAISE: usize = 2;
 const RAISE_MS: u32 = 35;
 const RAISE_TIMES: u32 = 4;
 const POLL: Duration = Duration::from_secs(60);
-/// The HID device list is read again when Windows reports a device change,
+/// Refresh the HID list on manual refresh, when Windows reports a device change,
 /// when nothing was found, or at the latest after this long.
 const REENUMERATE: Duration = Duration::from_secs(600);
 
@@ -54,7 +54,6 @@ const EVENT_OBJECT_REORDER_ID: u32 = 0x8004;
 
 static RAISE_PENDING: AtomicBool = AtomicBool::new(false);
 static RAISE_LEFT: AtomicU32 = AtomicU32::new(0);
-static DEVICES_CHANGED: AtomicBool = AtomicBool::new(false);
 
 const CMD_MOUSE: u32 = 10;
 const CMD_HEADSET: u32 = 11;
@@ -143,7 +142,7 @@ struct App {
     settings_path: PathBuf,
     log_path: PathBuf,
     shared: Arc<Mutex<Readings>>,
-    wake: mpsc::Sender<()>,
+    wake: mpsc::SyncSender<()>,
     readings: Readings,
     tracker: Tracker,
     theme: Theme,
@@ -557,7 +556,7 @@ impl App {
             "Battery Strip\nMouse {}\nHeadset {}\nController {}",
             fmt_tip_reading(self.readings.mouse.as_ref(), self.tracker.mouse.estimate()),
             fmt_tip_reading(self.readings.headset.as_ref(), self.tracker.headset.estimate()),
-            fmt_tip_reading(self.readings.controller.as_ref(), self.tracker.controller.estimate())
+            fmt_reading(self.readings.controller.as_ref())
         );
         set_wstr(&mut nid.szTip, &tip);
         nid
@@ -682,6 +681,9 @@ impl App {
     }
 
     fn hide(&mut self, i: usize) {
+        if self.flyout.anchor_strip == self.strips[i].hwnd {
+            self.hide_flyout();
+        }
         let s = &mut self.strips[i];
         if s.shown {
             unsafe { ShowWindow(s.hwnd, SW_HIDE) };
@@ -725,7 +727,7 @@ impl App {
         }
         let m_status = telemetry::status_line(self.readings.mouse.as_ref(), self.tracker.mouse.estimate());
         let h_status = telemetry::status_line(self.readings.headset.as_ref(), self.tracker.headset.estimate());
-        let c_status = telemetry::status_line(self.readings.controller.as_ref(), self.tracker.controller.estimate());
+        let c_status = telemetry::status_line(self.readings.controller.as_ref(), None);
         let ago = telemetry::format_ago(Instant::now(), self.tracker.last_poll);
         let mut devs = vec![
             FlyoutDevice {
@@ -792,7 +794,7 @@ impl App {
             return;
         }
         let anchor = self.flyout.anchor_strip;
-        if let Some(s) = self.strips.iter().find(|s| s.hwnd == anchor) {
+        if let Some(s) = self.strips.iter().find(|s| s.hwnd == anchor && s.shown) {
             let (r, m, d) = (s.rect, s.monitor, s.dpi);
             self.render_and_place_flyout(r, m, d, false);
         } else {
@@ -1007,7 +1009,7 @@ impl App {
         let changed = r != self.readings;
         self.readings = r;
         self.tracker
-            .record(Instant::now(), r.mouse.as_ref(), r.headset.as_ref(), r.controller.as_ref());
+            .record(Instant::now(), r.mouse.as_ref(), r.headset.as_ref());
         if changed {
             self.rebuild_tray_icon();
         } else {
@@ -1219,7 +1221,7 @@ impl App {
                 }
             }
             CMD_REFRESH => {
-                let _ = self.wake.send(());
+                let _ = self.wake.try_send(());
             }
             CMD_PROBE => {
                 if let Ok(exe) = std::env::current_exe() {
@@ -1330,9 +1332,8 @@ unsafe extern "system" fn main_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
         }
         WM_DEVICECHANGE_MSG => {
             if w == DBT_DEVNODES_CHANGED_W {
-                DEVICES_CHANGED.store(true, Ordering::SeqCst);
                 with_app(|a| {
-                    let _ = a.wake.send(());
+                    let _ = a.wake.try_send(());
                 });
             }
             DefWindowProcW(h, msg, w, l)
@@ -1515,7 +1516,7 @@ unsafe extern "system" fn flyout_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -
             with_app(|a| {
                 let r = a.flyout.refresh_rect;
                 if x >= r.l && x < r.r && y >= r.t && y < r.b {
-                    let _ = a.wake.send(());
+                    let _ = a.wake.try_send(());
                 }
             });
             0
@@ -1564,12 +1565,11 @@ fn spawn_poller(hwnd: HWND, shared: Arc<Mutex<Readings>>, log_path: PathBuf, rx:
                 }
                 unsafe { PostMessageW(hwnd_val as HWND, WM_APP_BATTERY, 0, 0) };
             };
-            let changed = DEVICES_CHANGED.swap(false, Ordering::SeqCst);
             let old = match enumerated {
                 Some(t) => t.elapsed() >= REENUMERATE,
                 None => true,
             };
-            if changed || old || found_nothing || infos.is_none() {
+            if old || found_nothing || infos.is_none() {
                 infos = Poller::enumerate(&mut WinBackend, &mut log);
                 enumerated = Some(Instant::now());
             }
@@ -1622,7 +1622,8 @@ fn spawn_poller(hwnd: HWND, shared: Arc<Mutex<Readings>>, log_path: PathBuf, rx:
             logfile::append(&log_path, &log);
             publish(readings);
             match rx.recv_timeout(POLL) {
-                Ok(()) => while rx.try_recv().is_ok() {},
+                // Both manual refresh and device changes require fresh HID paths.
+                Ok(()) => infos = None,
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
             }
@@ -1716,7 +1717,7 @@ pub fn run() -> i32 {
         );
 
         let shared = Arc::new(Mutex::new(Readings::default()));
-        let (tx, rx) = mpsc::channel();
+        let (tx, rx) = mpsc::sync_channel(1);
         let app = App {
             hwnd,
             hinst,

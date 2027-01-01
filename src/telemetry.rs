@@ -85,15 +85,13 @@ impl DeviceHistory {
 pub struct Tracker {
     pub mouse: DeviceHistory,
     pub headset: DeviceHistory,
-    pub controller: DeviceHistory,
     pub last_poll: Option<Instant>,
 }
 
 impl Tracker {
-    pub fn record(&mut self, at: Instant, mouse: Option<&Battery>, headset: Option<&Battery>, controller: Option<&Battery>) {
+    pub fn record(&mut self, at: Instant, mouse: Option<&Battery>, headset: Option<&Battery>) {
         self.mouse.record(at, mouse);
         self.headset.record(at, headset);
-        self.controller.record(at, controller);
         self.last_poll = Some(at);
     }
 }
@@ -121,6 +119,7 @@ pub fn status_line(b: Option<&Battery>, est: Option<Estimate>) -> String {
         (Some(b), _) if b.charging && b.percent >= 100 => "Fully charged".into(),
         (Some(_), Some(Estimate::Charging(d))) => format!("Charging · {} to full", format_duration(d)),
         (Some(_), Some(Estimate::Discharging(d))) => format!("Discharging · {} left", format_duration(d)),
+        (Some(b), None) if b.charging && b.approx => "Charging (approx.)".into(),
         (Some(b), None) if b.charging => "Charging · estimating...".into(),
         (Some(b), None) if b.approx => "Connected (approx.)".into(),
         (Some(_), None) => "Connected · estimating...".into(),
@@ -190,6 +189,15 @@ mod tests {
         assert!(h.estimate().is_some());
         h.record(t0 + Duration::from_secs(660), None);
         assert_eq!(h.estimate(), None);
+    }
+
+    #[test]
+    fn coarse_readings_do_not_promise_an_estimate() {
+        let mut pad = b(45, false);
+        pad.approx = true;
+        assert_eq!(status_line(Some(&pad), None), "Connected (approx.)");
+        pad.charging = true;
+        assert_eq!(status_line(Some(&pad), None), "Charging (approx.)");
     }
 
     #[test]

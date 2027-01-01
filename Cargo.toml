@@ -1,8 +1,8 @@
 [package]
 name = "battery-strip"
-version = "0.5.0"
+version = "0.5.1"
 edition = "2021"
-description = "Thin taskbar strip showing Logitech mouse/headset battery (HID++ 2.0)"
+description = "Thin taskbar strip showing mouse, headset and controller batteries"
 license = "MIT"
 
 [dependencies]
@@ -32,7 +32,7 @@ features = [
 # Smaller exe: link-time optimisation and no debug symbols. Panics are
 # caught (catch_unwind in the poller), so unwinding stays on.
 [profile.release]
-opt-level = 3
+opt-level = "z"
 codegen-units = 1
 lto = true
 strip = true

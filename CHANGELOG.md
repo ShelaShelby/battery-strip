@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.1
+- Fit three devices in Minimal mode and close the flyout when its strip hides.
+- Retry other controller interfaces and remember the last working path.
+- Skip controller history and time estimates for coarse battery readings.
+- Rescan HID devices on manual refresh and coalesce pending requests.
+- Optimize release builds for size.
+
 ## 0.3.3
 - Fix: the headset sometimes showed a wrong, stuck value (always "H 30%")
   until the next error. G HUB talks to the same dongle and every open

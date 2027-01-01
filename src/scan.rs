@@ -517,6 +517,7 @@ pub struct Poller {
     pub centurion: Option<headset::Indices>,
     /// Last headset error logged, so a repeating one is logged once.
     pub headset_err: Option<String>,
+    controller_path: Option<String>,
     /// Last controller error logged, so a repeating one is logged once.
     pub controller_err: Option<String>,
 }
@@ -640,30 +641,36 @@ impl Poller {
 
     /// Switch Pro / 8BitDo Pro Controller battery read over shared HID.
     pub fn poll_controller<B: Backend>(&mut self, backend: &mut B, infos: &[HidInfo], log: &mut Vec<String>) -> Option<Battery> {
-        let info = infos.iter().find(|i| crate::controller::is_controller_iface(i))?;
-        let mut link = match backend.open_raw(info) {
-            Ok(l) => l,
-            Err(e) => {
-                if self.controller_err.as_deref() != Some(e.as_str()) {
-                    log.push(format!("controller: open failed ({})", e));
-                    self.controller_err = Some(e);
+        // Try the previous working path first, without allocating a candidate list.
+        let preferred = self.controller_path.as_deref();
+        let candidates = infos.iter().filter(|i| crate::controller::is_controller_iface(i));
+        let cached = candidates.clone().find(|i| Some(i.path.as_str()) == preferred);
+        let others = candidates.filter(|i| Some(i.path.as_str()) != preferred);
+        let mut error = None;
+        for info in cached.into_iter().chain(others) {
+            let result = backend
+                .open_raw(info)
+                .and_then(|mut link| crate::controller::query(&mut link, info.output_len as usize));
+            match result {
+                Ok(Some(b)) => {
+                    if preferred != Some(info.path.as_str()) {
+                        self.controller_path = Some(info.path.clone());
+                    }
+                    self.controller_err = None;
+                    return Some(b);
                 }
-                return None;
-            }
-        };
-        match crate::controller::query(&mut link, info.output_len as usize) {
-            Ok(b) => {
-                self.controller_err = None;
-                b
-            }
-            Err(e) => {
-                if self.controller_err.as_deref() != Some(e.as_str()) {
-                    log.push(format!("controller: {}", e));
-                    self.controller_err = Some(e);
-                }
-                None
+                Ok(None) => continue,
+                Err(e) => error = Some(e),
             }
         }
+        self.controller_path = None;
+        if error != self.controller_err {
+            if let Some(e) = &error {
+                log.push(format!("controller: {}", e));
+            }
+            self.controller_err = error;
+        }
+        None
     }
 }
 
@@ -809,8 +816,17 @@ pub mod tests {
         }
         type R = FakeRaw;
         fn open_raw(&mut self, info: &HidInfo) -> Result<FakeRaw, String> {
-            assert!(crate::headset::is_headset_iface(info));
+            let controller = crate::controller::is_controller_iface(info);
+            if controller {
+                self.opens += 1;
+                if info.path == "busy" {
+                    return Err("unavailable".into());
+                }
+            } else {
+                assert!(crate::headset::is_headset_iface(info));
+            }
             Ok(FakeRaw {
+                controller: controller.then_some(info.path == "working"),
                 dev: crate::headset::tests::FakeHeadset::new(self.raw_mode),
                 sent: self.raw_sent.clone(),
             })
@@ -819,6 +835,7 @@ pub mod tests {
 
     /// Records what was sent to the fake headset in the backend.
     struct FakeRaw {
+        controller: Option<bool>,
         dev: crate::headset::tests::FakeHeadset,
         sent: Rc<RefCell<Vec<Vec<u8>>>>,
     }
@@ -826,9 +843,15 @@ pub mod tests {
     impl RawLink for FakeRaw {
         fn write(&mut self, buf: &[u8]) -> Result<(), String> {
             self.sent.borrow_mut().push(buf.to_vec());
+            if self.controller.is_some() {
+                return Ok(());
+            }
             self.dev.write(buf)
         }
         fn read(&mut self, t: Duration) -> Result<Option<Vec<u8>>, String> {
+            if let Some(working) = self.controller {
+                return Ok(working.then(|| vec![0x30, 0, 0x61]));
+            }
             self.dev.read(t)
         }
     }
@@ -846,6 +869,29 @@ pub mod tests {
             product: "USB Receiver".into(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn controller_skips_busy_and_silent_paths_and_caches_success() {
+        let mut infos = ["busy", "silent", "working"].map(|path| HidInfo {
+            path: path.into(),
+            vid: crate::controller::VID_NINTENDO,
+            pid: crate::controller::PID_SWITCH_PRO,
+            output_len: 49,
+            ..Default::default()
+        });
+        let mut backend = backend(vec![], devices);
+        let mut poller = Poller::default();
+        let mut log = vec![];
+        for opens in [3, 4] {
+            let b = poller.poll_controller(&mut backend, &infos, &mut log).unwrap();
+            assert_eq!(b.percent, 75);
+            assert_eq!(backend.opens, opens);
+        }
+        assert!(log.is_empty());
+        infos[2].path = "replacement".into();
+        assert!(poller.poll_controller(&mut backend, &infos, &mut log).is_none());
+        assert!(poller.controller_path.is_none());
     }
 
     fn devices() -> Vec<FakeDevice> {

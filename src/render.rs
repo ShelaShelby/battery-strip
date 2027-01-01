@@ -533,7 +533,10 @@ fn render_inline(font: &Font, items: &[DeviceItem], theme: Theme, h: u32, s: f32
 }
 
 fn render_minimal(items: &[DeviceItem], theme: Theme, h: u32, s: f32, hovered: bool, drag_unlocked: bool) -> Canvas {
-    let icon_sz = (h as f32 * 0.38).clamp(13.0, 26.0);
+    let n = items.len();
+    let row_spacing = (3.5 * s).min(h as f32 / (4 * n) as f32);
+    let available = h as f32 - 4.0 * s - row_spacing * (n - 1) as f32;
+    let icon_sz = (h as f32 * 0.38).clamp(13.0, 26.0).min((available / n as f32).max(1.0));
     let bar_w = (26.0 * s).round();
     let bar_h = (4.5 * s).max(3.5);
     let pad_x = (7.0 * s).round();
@@ -545,9 +548,7 @@ fn render_minimal(items: &[DeviceItem], theme: Theme, h: u32, s: f32, hovered: b
     let mut c = Canvas::new(w, h);
     draw_hover_or_drag_frame(&mut c, theme, hovered, drag_unlocked, s);
 
-    let n = items.len();
     let row_h = icon_sz;
-    let row_spacing = (3.5 * s).max(2.0);
     let total_h = row_h * n as f32 + row_spacing * n.saturating_sub(1) as f32;
     let top_y = ((h as f32 - total_h) * 0.5).max(2.0 * s);
 
@@ -990,6 +991,27 @@ mod tests {
         assert!(fc.w > 200 && fc.h > 150);
         assert!(!btn.is_empty());
         assert!(fc.px.chunks(4).all(|p| p[0] <= p[3] && p[1] <= p[3] && p[2] <= p[3]));
+    }
+
+    #[test]
+    fn minimal_shows_all_three_bars() {
+        let b = Battery { percent: 100, approx: false, charging: false };
+        let items = crate::display::items(true, Some(&b), true, Some(&b), true, Some(&b), false, Theme::Dark);
+        for (h, scale) in [(40, 1.0), (48, 1.0), (60, 1.25), (72, 1.5), (96, 2.0)] {
+            let c = render_minimal(&items, Theme::Dark, h, scale, false, false);
+            let x = (c.w as f32 - 15.0 * scale) as usize;
+            let mut bars = 0;
+            let mut inside = false;
+            for row in c.px.chunks_exact(c.w as usize * 4) {
+                let filled = row[x * 4 + 3] > 128;
+                if filled && !inside {
+                    bars += 1;
+                }
+                inside = filled;
+            }
+            assert_eq!(bars, 3, "height {h}");
+            assert!(!inside);
+        }
     }
 
     #[test]

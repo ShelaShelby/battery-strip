@@ -18,6 +18,7 @@ fn b(p: u8, charging: bool) -> Option<Battery> {
 pub fn run(dir: &str) -> Result<Vec<String>, String> {
     let font = render::load_font()?;
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let controller = Battery { percent: 75, approx: true, charging: false };
     let cases: [(Style, Option<Battery>, Option<Battery>, bool); 5] = [
         (Style::Stacked, b(85, false), b(60, false), false),
         (Style::Stacked, b(35, false), b(12, false), true),
@@ -48,7 +49,7 @@ pub fn run(dir: &str) -> Result<Vec<String>, String> {
                 let tray_w = layout::scale(180, dpi);
                 let tray = Rect::new(tb.r - tray_w, tb.t, tb.r, tb.b);
                 img.fill(tray.l + 4, tray.t + th / 5, tray.w() - 8, th - 2 * (th / 5), tray_c);
-                let items = display::items(true, m.as_ref(), true, h.as_ref(), true, b(75, false).as_ref(), true, theme);
+                let items = display::items(true, m.as_ref(), true, h.as_ref(), true, Some(&controller), true, theme);
                 let c = render::render_strip(&font, &items, *style, theme, th as u32, dpi, *hovered, false);
                 let mon = Rect::new(0, 0, width as i32, 100_000);
                 let p = layout::place(&tb, &mon, Some(&tray), c.w as i32, c.h as i32, layout::scale(6, dpi), (140, 0))
@@ -78,7 +79,7 @@ pub fn run(dir: &str) -> Result<Vec<String>, String> {
             FlyoutDevice {
                 icon: IconKind::Controller,
                 name: "Controller",
-                battery: b(75, false),
+                battery: Some(controller),
                 status: "Connected (approx.)",
             },
         ];

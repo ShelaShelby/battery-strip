@@ -1,18 +1,20 @@
 # Battery Strip
 
 A thin, always-visible strip on the Windows 11 taskbar of every monitor that
-shows the battery of two Logitech devices:
+shows battery levels for a mouse, headset and one supported controller:
 
 ```
 M 85%      <- mouse   (Logitech G PRO 2 LIGHTSPEED)
 H 60%      <- headset (Logitech G522 LIGHTSPEED)
+C ~75%     <- controller (approximate)
 ```
 
 * Native Windows 11 look: crisp vector mouse & headset icons, charging
   lightning bolt, automatic light/dark taskbar theme detection, slim
   colour-coded battery progress bars (green > 50 %, yellow 20–50 %, red
   < 20 % with subtle alert pill, blue while charging), and three layouts
-  (**Stacked**, **Inline**, **Minimal bars**).
+  (**Stacked**, **Inline**, **Minimal bars**). Stacked switches to Inline
+  when all three devices are visible.
 * Smart auto-hide for offline/asleep devices (on by default) and a dynamic
   system tray icon reflecting the lowest active battery level.
 * Interactive by default (toggleable to click-through): click the strip for
@@ -30,12 +32,19 @@ H 60%      <- headset (Logitech G522 LIGHTSPEED)
   VID 046D PID 0B18, usage page FFA0, usage 0001, interface 3 (64-byte
   reports, ID 0x50). Each poll opens it shared, looks up the bridge and the
   battery feature 0x0104 once (cached), reads the battery and closes it.
-  Headset off: grey `H --`.
+  An offline headset is hidden by default or shown in grey when auto-hide is off.
+* Supports Nintendo Switch Pro, compatible 8BitDo controllers in Switch
+  mode, and Joy-Con interfaces (Nintendo VID 057E, PIDs 2009, 2006, 2007).
+  The app tries the last working interface first, then checks others
+  until one responds. It listens for input reports before requesting device
+  info. The controller reports broad battery levels, so the app displays an
+  approximate percentage and skips time estimates for it.
+* Refresh from the tray or flyout rescans connected devices.
 * Polls every 60 s (and at start, and right after a USB device is plugged
   in or out). Clicking the taskbar no longer hides the strip for a moment:
   it is put back above the taskbar as soon as Explorer brings the taskbar to
   the front. Tray icon menu: strip per monitor,
-  mouse / headset on/off, low battery notification (off by default; a
+  mouse / headset / controller visibility, low battery notification (off by default; a
   Windows notification once when a battery drops below 20 %), start with
   Windows, refresh, run probe, open log
   folder, exit. No admin rights needed.
@@ -75,7 +84,9 @@ tray menu ("Run probe").
 ## Files
 
 * `%APPDATA%\battery-strip\settings.ini` – settings (`show_mouse`,
-  `show_headset`, `hidden_monitors`, `fallback_offset_x/y` in logical px).
+  `show_headset`, `show_controller`, `hidden_monitors`, `style`, `auto_hide_offline`,
+  `click_through`, `low_battery_alerts`, `monitor_offsets` and fallback offsets
+  `fallback_offset_x` and `fallback_offset_y` in logical pixels).
 * `%APPDATA%\battery-strip\log.txt` – short log (max 200 KB, then rotated to
   `log.txt.old`).
 * Start with Windows uses `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`.
