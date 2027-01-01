@@ -1,4 +1,4 @@
-//! `--probe`: write probe.txt next to the exe with everything we see.
+//! Summary by default. Detailed Logitech traces require --verbose.
 
 use super::hid::{enumerate_all, WinBackend};
 use super::wide;
@@ -29,7 +29,7 @@ fn centurion_probe(be: &mut WinBackend, logi: &[HidInfo], out: &mut Vec<String>)
     Some((info.clone(), r))
 }
 
-pub fn run(dialog: bool) -> i32 {
+pub fn run(dialog: bool, verbose: bool) -> i32 {
     let mut out: Vec<String> = Vec::new();
     out.push(format!("Battery Strip {} probe", env!("CARGO_PKG_VERSION")));
     out.push(format!("Time: {}", crate::logfile::now_utc()));
@@ -43,6 +43,36 @@ pub fn run(dialog: bool) -> i32 {
             Vec::new()
         }
     };
+    if verbose {
+        verbose_logitech(&all, &mut out);
+    } else {
+        let mut poller = scan::Poller::default();
+        let mut scratch = vec![];
+        let r = poller.poll_hidpp(&mut WinBackend, &all, &mut scratch);
+        let headset = r.headset.or_else(|| poller.poll_headset(&mut WinBackend, &all, &mut scratch));
+        out.push(format!("Mouse: {}", super::app::fmt_reading(r.mouse.as_ref())));
+        out.push(format!("Headset: {}", super::app::fmt_reading(headset.as_ref())));
+    }
+    out.push(controller_summary(&mut WinBackend, &all));
+    write_probe(out, dialog, verbose)
+}
+
+pub(crate) fn controller_summary<B: Backend>(backend: &mut B, all: &[HidInfo]) -> String {
+    let mut poller = scan::Poller::default();
+    let battery = poller.poll_controller(backend, all, &mut vec![]);
+    let status = if battery.is_some() {
+        super::app::fmt_reading(battery.as_ref())
+    } else if poller.controller_err.is_some() {
+        "could not open or query a supported interface".into()
+    } else if all.iter().any(crate::controller::is_controller_iface) {
+        "no battery reply".into()
+    } else {
+        "no supported interface found".into()
+    };
+    format!("Controller: {status}")
+}
+
+fn verbose_logitech(all: &[HidInfo], out: &mut Vec<String>) {
     let logi: Vec<HidInfo> = all.iter().filter(|i| i.vid == crate::hidpp::VID_LOGITECH).cloned().collect();
     out.push(format!(
         "HID interfaces present: {} total, {} Logitech (VID 046D)",
@@ -69,13 +99,12 @@ pub fn run(dialog: bool) -> i32 {
     out.push(String::new());
     out.push("== Queries ==".into());
     let mut be = WinBackend;
-    let res = scan::scan(&mut be, &logi, true, true, &mut out);
+    let res = scan::scan(&mut be, &logi, true, true, out);
     out.push(String::new());
     out.push("== Centurion probe ==".into());
-    let raw = centurion_probe(&mut be, &logi, &mut out);
+    let raw = centurion_probe(&mut be, &logi, out);
     out.push(String::new());
     out.push("== Summary ==".into());
-    let mut found_any = false;
     for want in [Kind::Mouse, Kind::Headset] {
         let mut line = None;
         for ir in &res {
@@ -116,7 +145,6 @@ pub fn run(dialog: bool) -> i32 {
                 ),
             });
         }
-        found_any |= line.is_some();
         out.push(line.unwrap_or_else(|| {
             format!(
                 "{:?}: not found (no HID++ 2.0 device of this type answered on any interface/index)",
@@ -140,28 +168,32 @@ pub fn run(dialog: bool) -> i32 {
             ir.open_error.as_deref().unwrap_or("")
         ));
     }
-    if !found_any {
-        out.push("Nothing readable found. The strip will show grey \"--\".".into());
-    }
+}
+
+fn write_probe(out: Vec<String>, dialog: bool, verbose: bool) -> i32 {
+    let filename = if verbose { "probe-verbose.txt" } else { "probe.txt" };
     let text = out.join("\r\n") + "\r\n";
     let exe_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf()));
     let mut written = None;
     if let Some(d) = exe_dir {
-        let p = d.join("probe.txt");
+        let p = d.join(filename);
         if std::fs::write(&p, &text).is_ok() {
             written = Some(p);
         }
     }
     if written.is_none() {
-        let p = super::data_dir().join("probe.txt");
+        let p = super::data_dir().join(filename);
         if std::fs::write(&p, &text).is_ok() {
             written = Some(p);
         }
     }
     if dialog {
         let msg = match &written {
-            Some(p) => format!("Probe finished.\n\nResults written to:\n{}\n\nPlease send this file.", p.display()),
-            None => "Probe finished but probe.txt could not be written.".into(),
+            Some(p) => format!(
+                "Probe finished.\n\nResults written to:\n{}\n\nReview the file before sharing.",
+                p.display()
+            ),
+            None => "Probe finished but the report could not be written.".into(),
         };
         let m = wide(&msg);
         let t = wide("Battery Strip probe");

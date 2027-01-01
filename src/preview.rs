@@ -18,7 +18,11 @@ fn b(p: u8, charging: bool) -> Option<Battery> {
 pub fn run(dir: &str) -> Result<Vec<String>, String> {
     let font = render::load_font()?;
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    let controller = Battery { percent: 75, approx: true, charging: false };
+    let controller = Battery {
+        percent: 75,
+        approx: true,
+        charging: false,
+    };
     let cases: [(Style, Option<Battery>, Option<Battery>, bool); 5] = [
         (Style::Stacked, b(85, false), b(60, false), false),
         (Style::Stacked, b(35, false), b(12, false), true),

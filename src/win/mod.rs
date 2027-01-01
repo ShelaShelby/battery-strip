@@ -2,7 +2,7 @@
 
 mod app;
 pub mod hid;
-mod probe;
+pub(crate) mod probe;
 
 use std::path::PathBuf;
 use windows_sys::Win32::UI::HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
@@ -22,7 +22,7 @@ pub fn data_dir() -> PathBuf {
 pub fn main(args: &[String]) -> i32 {
     unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
     if args.iter().any(|a| a == "--probe") {
-        return probe::run(!args.iter().any(|a| a == "--no-dialog"));
+        return probe::run(!args.iter().any(|a| a == "--no-dialog"), args.iter().any(|a| a == "--verbose"));
     }
     app::run()
 }

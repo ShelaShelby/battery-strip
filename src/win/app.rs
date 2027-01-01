@@ -311,6 +311,7 @@ fn covers_monitor(r: &Rect, mon: &Rect) -> bool {
 }
 
 struct FsScan<'a> {
+    monitors: &'a [Monitor],
     own: &'a [HWND],
     fs_mons: Vec<HMONITOR>,
 }
@@ -348,28 +349,31 @@ unsafe extern "system" fn enum_fullscreen_win(h: HWND, data: LPARAM) -> BOOL {
     if r.w() < 320 || r.h() < 240 {
         return 1;
     }
-    let mon = MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST);
-    if scan.fs_mons.contains(&mon) {
-        return 1;
-    }
-    let mut mi: MONITORINFO = std::mem::zeroed();
-    mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
-    if GetMonitorInfoW(mon, &mut mi) != 0 {
-        let mr = rect_of(&mi.rcMonitor);
-        if covers_monitor(&r, &mr) {
-            scan.fs_mons.push(mon);
+    scan.mark_covered(&r);
+    1
+}
+
+impl FsScan<'_> {
+    fn mark_covered(&mut self, frame: &Rect) {
+        for m in self.monitors {
+            if covers_monitor(frame, &m.rect) && !self.fs_mons.contains(&m.handle) {
+                self.fs_mons.push(m.handle);
+            }
         }
     }
-    1
 }
 
 /// Monitors currently covered by any fullscreen or borderless-fullscreen app
 /// (including games on a non-focused monitor), plus `all` for exclusive D3D
 /// fullscreen / presentation mode.
-fn fullscreen_monitors(own: &[HWND]) -> (Vec<HMONITOR>, bool) {
+fn fullscreen_monitors(own: &[HWND], monitors: &[Monitor]) -> (Vec<HMONITOR>, bool) {
     let mut st: QUERY_USER_NOTIFICATION_STATE = 0;
     let all = unsafe { SHQueryUserNotificationState(&mut st) } == 0 && (st == QUNS_RUNNING_D3D_FULL_SCREEN || st == QUNS_PRESENTATION_MODE);
-    let mut scan = FsScan { own, fs_mons: Vec::new() };
+    let mut scan = FsScan {
+        monitors,
+        own,
+        fs_mons: Vec::new(),
+    };
     unsafe {
         EnumWindows(Some(enum_fullscreen_win), &mut scan as *mut FsScan as LPARAM);
     }
@@ -503,7 +507,7 @@ fn set_autostart(on: bool) -> Result<(), String> {
     }
 }
 
-fn fmt_reading(b: Option<&Battery>) -> String {
+pub(super) fn fmt_reading(b: Option<&Battery>) -> String {
     match b {
         Some(b) => format!(
             "{}%{}{}",
@@ -729,30 +733,11 @@ impl App {
         let h_status = telemetry::status_line(self.readings.headset.as_ref(), self.tracker.headset.estimate());
         let c_status = telemetry::status_line(self.readings.controller.as_ref(), None);
         let ago = telemetry::format_ago(Instant::now(), self.tracker.last_poll);
-        let mut devs = vec![
-            FlyoutDevice {
-                icon: IconKind::Mouse,
-                name: "Mouse",
-                battery: self.readings.mouse,
-                status: &m_status,
-            },
-            FlyoutDevice {
-                icon: IconKind::Headset,
-                name: "Headset",
-                battery: self.readings.headset,
-                status: &h_status,
-            },
-        ];
-        if self.settings.show_controller {
-            devs.push(FlyoutDevice {
-                icon: IconKind::Controller,
-                name: "Controller",
-                battery: self.readings.controller,
-                status: &c_status,
-            });
+        let devs = flyout_devices(&self.settings, self.readings, [&m_status, &h_status, &c_status]);
+        if devs.is_empty() {
+            self.hide_flyout();
+            return;
         }
-        let (canvas, refresh_rect) = render::render_flyout(font, &devs, &ago, self.theme, dpi, self.flyout.refresh_hovered);
-        self.flyout.refresh_rect = refresh_rect;
 
         // Place flyout neatly above (or below) the strip, clamped inside monitor work area.
         let mons = monitors();
@@ -761,11 +746,14 @@ impl App {
             .find(|m| m.handle == strip_mon)
             .map(|m| m.work)
             .unwrap_or(Rect::new(0, 0, 1920, 1080));
+        let dpi = render::fit_flyout_dpi(dpi, work.w());
+        let (canvas, refresh_rect) = render::render_flyout(font, &devs, &ago, self.theme, dpi, self.flyout.refresh_hovered);
+        self.flyout.refresh_rect = refresh_rect;
         let gap = layout::scale(8, dpi);
         let fw = canvas.w as i32;
         let fh = canvas.h as i32;
         let cx = (strip_rect.l + strip_rect.r) / 2;
-        let x = (cx - fw / 2).clamp(work.l + gap, (work.r - fw - gap).max(work.l));
+        let x = flyout_left(cx, fw, work, gap);
         let y = if strip_rect.t - fh - gap >= work.t {
             strip_rect.t - fh - gap
         } else {
@@ -807,7 +795,7 @@ impl App {
     /// hide its strip immediately instead of raising it.
     fn raise_strips(&mut self) {
         let own = self.own_windows();
-        let (fs_mons, fs_all) = fullscreen_monitors(&own);
+        let (fs_mons, fs_all) = fullscreen_monitors(&own, &monitors());
         for i in 0..self.strips.len() {
             if !self.strips[i].shown {
                 continue;
@@ -870,7 +858,7 @@ impl App {
         let mons = monitors();
         let tbs = taskbars();
         let own = self.own_windows();
-        let (fs_mons, fs_all) = fullscreen_monitors(&own);
+        let (fs_mons, fs_all) = fullscreen_monitors(&own, &mons);
         self.monitors = mons
             .iter()
             .map(|m| (m.name.clone(), self.settings.monitor_enabled(&m.name)))
@@ -1008,8 +996,7 @@ impl App {
         };
         let changed = r != self.readings;
         self.readings = r;
-        self.tracker
-            .record(Instant::now(), r.mouse.as_ref(), r.headset.as_ref());
+        self.tracker.record(Instant::now(), r.mouse.as_ref(), r.headset.as_ref());
         if changed {
             self.rebuild_tray_icon();
         } else {
@@ -1586,11 +1573,6 @@ fn spawn_poller(hwnd: HWND, shared: Arc<Mutex<Readings>>, log_path: PathBuf, rx:
                 }
             };
             if let (None, Some(infos)) = (readings.headset, &infos) {
-                publish(Readings {
-                    headset: last.and_then(|l| l.headset),
-                    controller: last.and_then(|l| l.controller),
-                    ..readings
-                });
                 let h = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     poller.poll_headset(&mut WinBackend, infos, &mut log)
                 }));
@@ -1620,10 +1602,14 @@ fn spawn_poller(hwnd: HWND, shared: Arc<Mutex<Readings>>, log_path: PathBuf, rx:
             }
             found_nothing = readings.mouse.is_none() && readings.headset.is_none() && readings.controller.is_none();
             logfile::append(&log_path, &log);
+            // Only completed polls may advance history and the last-updated time.
             publish(readings);
             match rx.recv_timeout(POLL) {
                 // Both manual refresh and device changes require fresh HID paths.
-                Ok(()) => infos = None,
+                Ok(()) => {
+                    infos = None;
+                    poller.reset_discovery();
+                }
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
             }
@@ -1789,4 +1775,79 @@ pub fn run() -> i32 {
         });
         0
     }
+}
+
+fn flyout_devices<'a>(settings: &Settings, r: Readings, status: [&'a str; 3]) -> Vec<FlyoutDevice<'a>> {
+    [
+        (settings.show_mouse, IconKind::Mouse, "Mouse", r.mouse),
+        (settings.show_headset, IconKind::Headset, "Headset", r.headset),
+        (settings.show_controller, IconKind::Controller, "Controller", r.controller),
+    ]
+    .into_iter()
+    .zip(status)
+    .filter_map(|((show, icon, name, battery), status)| {
+        show.then_some(FlyoutDevice {
+            icon,
+            name,
+            battery,
+            status,
+        })
+    })
+    .collect()
+}
+
+fn flyout_left(cx: i32, fw: i32, work: Rect, gap: i32) -> i32 {
+    let extra = (work.w() - fw).max(0);
+    let margin = gap.min(extra / 2);
+    (cx - fw / 2).clamp(work.l + margin, work.l + extra - margin)
+}
+
+#[test]
+fn narrow_work_area() {
+    let font = render::load_font().unwrap();
+    for width in [535, 536, 540, 567, 568] {
+        let work = Rect::new(-width, 0, 0, 960);
+        let dpi = render::fit_flyout_dpi(192, width);
+        let (canvas, _) = render::render_flyout(&font, &[], "", Theme::Light, dpi, false);
+        let fw = canvas.w as i32;
+        for cx in [work.l, -width / 2, work.r] {
+            let x = flyout_left(cx, fw, work, layout::scale(8, dpi));
+            assert!(x >= work.l && x + fw <= work.r);
+        }
+    }
+}
+
+#[test]
+fn controller_only_flyout() {
+    let settings = Settings {
+        show_mouse: false,
+        show_headset: false,
+        show_controller: true,
+        ..Default::default()
+    };
+    let cards = flyout_devices(&settings, Readings::default(), ["m", "h", "c"]);
+    assert_eq!(cards.len(), 1);
+    assert_eq!(cards[0].name, "Controller");
+    assert_eq!(cards[0].status, "c");
+}
+
+#[test]
+fn fullscreen_spanning_two_monitors() {
+    let mons = [-1920, 0].map(|x| Monitor {
+        handle: (x + 1921) as HMONITOR,
+        rect: Rect::new(x, 0, x + 1920, 1080),
+        work: Rect::default(),
+        dpi: 96,
+        name: String::new(),
+    });
+    let mut scan = FsScan {
+        monitors: &mons,
+        own: &[],
+        fs_mons: vec![],
+    };
+    scan.mark_covered(&mons[1].rect);
+    assert_eq!(scan.fs_mons, [mons[1].handle]);
+    scan.fs_mons.clear();
+    scan.mark_covered(&Rect::new(-1920, 0, 1920, 1080));
+    assert_eq!(scan.fs_mons, [mons[0].handle, mons[1].handle]);
 }

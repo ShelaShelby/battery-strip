@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.2
+- Fit the flyout on narrow displays and honor all three device visibility settings.
+- Hide strips on every monitor covered by a spanning fullscreen window.
+- Back off repeated HID++ discovery and publish readings together after a poll.
+- Include controllers in probe results and require --verbose for detailed Logitech traces.
+
 ## 0.5.1
 - Fit three devices in Minimal mode and close the flyout when its strip hides.
 - Retry other controller interfaces and remember the last working path.

@@ -39,7 +39,11 @@ C ~75%     <- controller (approximate)
   until one responds. It listens for input reports before requesting device
   info. The controller reports broad battery levels, so the app displays an
   approximate percentage and skips time estimates for it.
-* Refresh from the tray or flyout rescans connected devices.
+* Refresh from the tray or flyout rescans connected devices. Each poll
+  updates all readings together. When one HID++ device is already known,
+  discovery of an absent peer retries every five minutes or on refresh.
+* The Show mouse, headset and controller toggles apply to both the strip
+  and flyout. The tray and low-battery alerts still cover all devices.
 * Polls every 60 s (and at start, and right after a USB device is plugged
   in or out). Clicking the taskbar no longer hides the strip for a moment:
   it is put back above the taskbar as soon as Explorer brings the taskbar to
@@ -66,20 +70,15 @@ Open a command prompt in the folder with the exe and run:
 battery-strip.exe --probe
 ```
 
-After a few seconds a dialog says where `probe.txt` was written (next to the
-exe; if that folder is not writable, `%APPDATA%\battery-strip\probe.txt`).
-Please send that file. It lists every Logitech HID interface (VID/PID, usage
-page, usage, interface, path), every query sent and every reply in hex, the
-feature table of each device that answered, and the battery result or the
-reason it failed. For every Logitech interface it also lists the HID caps
-(input/output/feature report lengths and report IDs).
+The tray menu and `--probe` write a short `probe.txt` next to the executable
+or in `%APPDATA%\battery-strip` if that folder is not writable. It shows
+mouse, headset and controller results without device paths or raw reports.
+A dash means no reading was available. Review the report before sharing it.
 
-For the G522 the **Centurion probe** section logs every frame sent and
-received (hex) for the three steps (bridge lookup, battery feature lookup,
-battery read), the parsed bridge_index, battery_index, percent and charging
-state, or the exact error (timeout, write error, rejected, offline). Only
-these read-only requests are sent. You can also start the probe from the
-tray menu ("Run probe").
+For detailed Logitech troubleshooting, run `battery-strip.exe --probe --verbose`.
+This writes a separate `probe-verbose.txt` with Logitech device paths, names,
+HID capabilities, feature tables and raw HID++ and Centurion traffic.
+Controller diagnostics always omit raw gamepad input.
 
 ## Files
 

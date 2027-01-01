@@ -511,6 +511,7 @@ pub struct Readings {
 /// Normal-mode poller: re-read known devices, rescan for missing ones.
 #[derive(Default)]
 pub struct Poller {
+    last_discovery: Option<Instant>,
     pub mouse: Option<Found>,
     pub headset: Option<Found>,
     /// Centurion bridge/battery indices (in memory only).
@@ -533,7 +534,11 @@ impl Poller {
         }
     }
 
-    /// Full poll in one go (the app splits it to publish the mouse first).
+    pub fn reset_discovery(&mut self) {
+        self.last_discovery = None;
+    }
+
+    /// Full poll in one go.
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn poll<B: Backend>(&mut self, backend: &mut B, log: &mut Vec<String>) -> Readings {
         let Some(infos) = Self::enumerate(backend, log) else {
@@ -560,6 +565,7 @@ impl Poller {
                     Err(e) => {
                         log.push(format!("{}: re-read failed ({}), will rescan", name, e));
                         *slot = None;
+                        self.last_discovery = None;
                     }
                 }
             }
@@ -569,7 +575,11 @@ impl Poller {
         // (pinging every interface/index) on every poll.
         let centurion = infos.iter().any(headset::is_headset_iface);
         let want_headset = r.headset.is_none() && !centurion;
-        if r.mouse.is_none() || want_headset {
+        // Retry absent peers periodically even if the receiver stays plugged in.
+        // When neither HID++ device responds, keep looking on every poll.
+        let due = self.last_discovery.is_none_or(|t| t.elapsed() >= Duration::from_secs(300));
+        if (r.mouse.is_none() || want_headset) && (due || (r.mouse.is_none() && r.headset.is_none())) {
+            self.last_discovery = Some(Instant::now());
             let mut scan_log = Vec::new();
             let res = scan(backend, infos, false, false, &mut scan_log);
             for ir in &res {
@@ -603,7 +613,7 @@ impl Poller {
     }
 
     /// Centurion battery read on the G522 collection: open, query, close.
-    /// Bounded by the read timeouts; run after the mouse has been published.
+    /// Bounded by the read timeouts; run after the mouse has been queried.
     /// None (grey "H --") when the headset is off or the read failed.
     pub fn poll_headset<B: Backend>(&mut self, backend: &mut B, infos: &[HidInfo], log: &mut Vec<String>) -> Option<Battery> {
         let Some(info) = infos.iter().find(|i| headset::is_headset_iface(i)) else {
@@ -871,6 +881,30 @@ pub mod tests {
         }
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn probe_controller_only() {
+        use crate::win::probe::controller_summary;
+        let mut be = backend(vec![], no_devices);
+        assert!(controller_summary(&mut be, &[]).contains("no supported"));
+        for (path, expected) in [
+            ("working", "75% (approx.)"),
+            ("busy", "could not open"),
+            ("silent", "no battery reply"),
+        ] {
+            let info = HidInfo {
+                path: path.into(),
+                vid: crate::controller::VID_NINTENDO,
+                pid: crate::controller::PID_SWITCH_PRO,
+                output_len: 49,
+                ..Default::default()
+            };
+            let report = controller_summary(&mut be, &[info]);
+            assert!(report.contains(expected), "{report}");
+            assert!(!report.contains(path));
+        }
+    }
+
     #[test]
     fn controller_skips_busy_and_silent_paths_and_caches_success() {
         let mut infos = ["busy", "silent", "working"].map(|path| HidInfo {
@@ -1116,5 +1150,27 @@ pub mod tests {
         let mut j = info("b", 2, 20);
         j.usage_page = 0x0001;
         assert!(!is_candidate(&j));
+    }
+
+    #[test]
+    fn mouse_only_backs_off_until_refresh() {
+        fn mouse_only() -> Vec<FakeDevice> {
+            devices().into_iter().take(1).collect()
+        }
+        let rx = r"\\?\hid#vid_046d&pid_c54d&mi_02&col02#x";
+        let mut be = backend(vec![info(rx, 2, 20)], mouse_only);
+        let mut poller = Poller::default();
+        let mut log = Vec::new();
+        let r = poller.poll(&mut be, &mut log);
+        assert_eq!(r.mouse.unwrap().percent, 85);
+        assert!(r.headset.is_none());
+        // Later poll: one open for the mouse re-read, no full scan.
+        be.opens = 0;
+        let r2 = poller.poll(&mut be, &mut log);
+        assert_eq!(r2, r);
+        assert_eq!(be.opens, 1, "later polls must only re-read the known mouse");
+        be.devices = devices;
+        poller.reset_discovery();
+        assert!(poller.poll(&mut be, &mut log).headset.is_some());
     }
 }

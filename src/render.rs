@@ -580,6 +580,13 @@ pub struct FlyoutDevice<'a> {
     pub status: &'a str,
 }
 
+const FLYOUT_WIDTH: u32 = 268;
+
+#[cfg(windows)]
+pub fn fit_flyout_dpi(dpi: u32, available: i32) -> u32 {
+    dpi.max(96).min((available.max(1) as u32).saturating_mul(96) / FLYOUT_WIDTH).max(1)
+}
+
 /// Render a Windows 11 Fluent-style flyout card.
 /// Returns `(Canvas, refresh_button_rect)` in canvas coordinates.
 pub fn render_flyout(
@@ -590,8 +597,8 @@ pub fn render_flyout(
     dpi: u32,
     refresh_hovered: bool,
 ) -> (Canvas, Rect) {
-    let s = (dpi.max(96) as f32) / 96.0;
-    let w = (268.0 * s).round() as u32;
+    let s = (dpi.max(1) as f32) / 96.0;
+    let w = (FLYOUT_WIDTH as f32 * s).round() as u32;
     let pad = (14.0 * s).round();
     let header_h = (40.0 * s).round();
     let card_h = (64.0 * s).round();
@@ -995,7 +1002,11 @@ mod tests {
 
     #[test]
     fn minimal_shows_all_three_bars() {
-        let b = Battery { percent: 100, approx: false, charging: false };
+        let b = Battery {
+            percent: 100,
+            approx: false,
+            charging: false,
+        };
         let items = crate::display::items(true, Some(&b), true, Some(&b), true, Some(&b), false, Theme::Dark);
         for (h, scale) in [(40, 1.0), (48, 1.0), (60, 1.25), (72, 1.5), (96, 2.0)] {
             let c = render_minimal(&items, Theme::Dark, h, scale, false, false);
